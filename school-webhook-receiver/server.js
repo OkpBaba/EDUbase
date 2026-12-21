@@ -1,0 +1,782 @@
+const crypto = require("crypto");
+const express = require("express");
+const { Pool } = require("pg");
+const path = require("path");
+require("dotenv").config();
+
+const PORT = Number(process.env.PORT) || 3000;
+const DATABASE_URL = process.env.DATABASE_URL;
+const WEBHOOK_SECRET = process.env.MONIEPOINT_WEBHOOK_SECRET || "";
+const ADMIN_API_KEY = process.env.ADMIN_API_KEY || "";
+const MAX_AGE_SECONDS = Number(process.env.WEBHOOK_MAX_AGE_SECONDS) || 300;
+
+if (!DATABASE_URL) {
+  console.error("Missing DATABASE_URL in .env");
+  process.exit(1);
+}
+
+const isHostedPostgres =
+  DATABASE_URL.includes("render.com") ||
+  DATABASE_URL.includes("sslmode=require") ||
+  process.env.NODE_ENV === "production";
+
+const pool = new Pool({
+  connectionString: DATABASE_URL,
+  ssl: isHostedPostgres ? { rejectUnauthorized: false } : false,
+});
+
+const app = express();
+const dashboardClients = new Set();
+
+async function logWebhookDelivery({ eventType = null, paymentReference = null, outcome, httpStatus, detail = null }) {
+  try {
+    await ensureWebhookDeliveryLog();
+    await pool.query(
+      `INSERT INTO webhook_delivery_log
+       (event_type, payment_reference, outcome, http_status, detail)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [eventType, paymentReference, outcome, httpStatus, detail]
+    );
+  } catch (err) {
+    console.error("Webhook delivery log failed", { code: err.code || "unknown" });
+  }
+}
+
+function notifyDashboard() {
+  const payload = `data: ${JSON.stringify({ refreshedAt: new Date().toISOString() })}\n\n`;
+  for (const response of dashboardClients) {
+    response.write(payload);
+  }
+}
+
+function timingSafeEqualHex(provided, expected) {
+  if (typeof provided !== "string" || typeof expected !== "string") return false;
+  const cleanProvided = provided.trim().toLowerCase().replace(/^sha(?:256|512)=/, "");
+  const cleanExpected = expected.trim().toLowerCase();
+  if (
+    !/^[a-f0-9]+$/.test(cleanProvided) ||
+    cleanProvided.length !== cleanExpected.length ||
+    cleanProvided.length === 0
+  ) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(cleanProvided, "hex"), Buffer.from(cleanExpected, "hex"));
+  } catch {
+    return false;
+  }
+}
+
+function timingSafeEqualText(provided, expected) {
+  if (typeof provided !== "string" || typeof expected !== "string") return false;
+  const providedBytes = Buffer.from(provided, "utf8");
+  const expectedBytes = Buffer.from(expected, "utf8");
+  if (providedBytes.length !== expectedBytes.length || providedBytes.length === 0) return false;
+  return crypto.timingSafeEqual(providedBytes, expectedBytes);
+}
+
+function computeSignature(rawBody, algorithm, timestampStr = "") {
+  const signedInput = timestampStr
+    ? Buffer.concat([Buffer.from(`${timestampStr}.`, "utf8"), rawBody])
+    : rawBody;
+  return crypto.createHmac(algorithm, WEBHOOK_SECRET).update(signedInput).digest("hex");
+}
+
+function verifyMoniepointRequest(req, rawBody) {
+  if (!WEBHOOK_SECRET || WEBHOOK_SECRET === "replace_with_your_moniepoint_webhook_secret") {
+    return { ok: false, header: "monnify-signature", format: "hmac-sha512-raw-body", reason: "secret-not-configured" };
+  }
+
+  if (!Buffer.isBuffer(rawBody)) {
+    return { ok: false, header: "content-type", format: "raw-body", reason: "raw-body-not-captured" };
+  }
+
+  // Moniepoint POS / terminal webhooks (Settings > POS App Developers > Webhooks).
+  // Signature = base64(HMAC-SHA256(secret, `${webhook-id}__${webhook-timestamp}__${rawBody}`)).
+  const moniepointSignature = req.header("moniepoint-webhook-signature") || "";
+  if (moniepointSignature) {
+    const format = "moniepoint-hmac-sha256-base64";
+    const webhookId = req.header("moniepoint-webhook-id") || "";
+    const webhookTimestamp = req.header("moniepoint-webhook-timestamp") || "";
+    if (!webhookId || !webhookTimestamp) {
+      return { ok: false, header: "moniepoint-webhook-signature", format, reason: "webhook-id-or-timestamp-missing" };
+    }
+    // No age check here: Moniepoint retries failed deliveries with backoff and the timestamp is the
+    // creation time, so a strict window would reject legitimate retries. Idempotency covers replays.
+    const signedInput = Buffer.concat([Buffer.from(`${webhookId}__${webhookTimestamp}__`, "utf8"), rawBody]);
+    const expected = crypto.createHmac("sha256", WEBHOOK_SECRET).update(signedInput).digest("base64");
+    return timingSafeEqualText(moniepointSignature.trim(), expected)
+      ? { ok: true, header: "moniepoint-webhook-signature", format, webhookId }
+      : { ok: false, header: "moniepoint-webhook-signature", format, reason: "signature-mismatch" };
+  }
+
+  const monnifySignature = req.header("monnify-signature") || "";
+  if (monnifySignature) {
+    const format = "hmac-sha512-raw-body";
+    const expected = computeSignature(rawBody, "sha512");
+    return timingSafeEqualHex(monnifySignature, expected)
+      ? { ok: true, header: "monnify-signature", format }
+      : { ok: false, header: "monnify-signature", format, reason: "signature-mismatch" };
+  }
+
+  const signatureHeaderName = ["x-moniepoint-signature", "x-signature", "signature"].find((name) => req.header(name));
+  if (!signatureHeaderName) {
+    return {
+      ok: false,
+      header: "monnify-signature|x-moniepoint-signature|x-signature|signature",
+      format: "hmac-sha512-raw-body or timestamped-hmac-sha256",
+      reason: "signature-header-missing",
+    };
+  }
+
+  const signature = req.header(signatureHeaderName);
+  const tsHeader = req.header("x-timestamp") || req.header("x-moniepoint-timestamp") || req.header("timestamp") || "";
+  if (!tsHeader) {
+    return {
+      ok: false,
+      header: signatureHeaderName,
+      format: "timestamped-hmac-sha256",
+      reason: "timestamp-header-missing",
+    };
+  }
+
+  const tsNum = Number(tsHeader);
+  if (!Number.isFinite(tsNum)) {
+    return { ok: false, header: signatureHeaderName, format: "timestamped-hmac-sha256", reason: "timestamp-invalid" };
+  }
+
+  // Normalize millisecond timestamps if a caller sends 13-digit epoch ms
+  const tsSec = tsNum > 1e12 ? Math.floor(tsNum / 1000) : Math.floor(tsNum);
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  if (Math.abs(nowSec - tsSec) > MAX_AGE_SECONDS) {
+    return { ok: false, header: signatureHeaderName, format: "timestamped-hmac-sha256", reason: "timestamp-stale" };
+  }
+
+  const expectedWithTs = computeSignature(rawBody, "sha256", String(tsHeader).trim());
+  const expectedRawOnly = computeSignature(rawBody, "sha256");
+
+  if (timingSafeEqualHex(signature, expectedWithTs)) {
+    return { ok: true, header: signatureHeaderName, format: "timestamped-hmac-sha256" };
+  }
+  if (timingSafeEqualHex(signature, expectedRawOnly)) {
+    return { ok: true, header: signatureHeaderName, format: "hmac-sha256-raw-body" };
+  }
+  return { ok: false, header: signatureHeaderName, format: "timestamped-hmac-sha256 or hmac-sha256-raw-body", reason: "signature-mismatch" };
+}
+
+function extractPaymentEvent(parsed, webhookId = "") {
+  const eventData = parsed.eventData || parsed.data || parsed;
+  const eventType = parsed.eventType || eventData.eventType || "";
+  const paymentStatus = eventData.paymentStatus || parsed.paymentStatus || "";
+
+  // Moniepoint POS payloads look like { eventType: "V1_POS_..._TRANSACTION", data: { amount (kobo),
+  // terminalSerial, transactionStatus, responseCode, transactionReference, merchantReference, ... } }
+  const isPosEvent =
+    !parsed.eventData &&
+    Boolean(parsed.data) &&
+    typeof parsed.data === "object" &&
+    ("terminalSerial" in parsed.data || "transactionStatus" in parsed.data || "retrievalReferenceNumber" in parsed.data);
+
+  let reference =
+    eventData.transactionReference ||
+    parsed.transactionReference ||
+    eventData.eventReference ||
+    parsed.eventReference ||
+    eventData.paymentReference ||
+    parsed.paymentReference ||
+    eventData.reference ||
+    parsed.reference;
+
+  if (isPosEvent) {
+    // transactionReference "may be empty" per Moniepoint; fall back so the event is never dropped.
+    reference =
+      eventData.transactionReference ||
+      eventData.merchantReference ||
+      (webhookId ? `MPWH-${webhookId}` : "");
+  }
+
+  return { eventData, eventType, paymentStatus, reference, isPosEvent };
+}
+
+function isPosSuccess(eventData) {
+  const code = String(eventData.responseCode ?? "").trim();
+  if (code) return code === "00";
+  const status = String(eventData.transactionStatus ?? "").trim().toUpperCase();
+  return ["SUCCESS", "SUCCESSFUL", "APPROVED", "COMPLETED", "PAID"].includes(status);
+}
+
+// DIAGNOSTIC ONLY - never used to authorise a request. When a signature is rejected, this tries the
+// common signing schemes with our secret and reports which (if any) matches, so a wrong scheme can be
+// told apart from a wrong secret. It returns labels only, never the secret or the signature.
+function diagnoseSignature(req, rawBody) {
+  const names = ["moniepoint-webhook-signature", "monnify-signature", "x-moniepoint-signature", "x-signature", "signature"];
+  const headerName = names.find((n) => req.header(n));
+  if (!headerName) return "no-signature-header-sent";
+  if (!WEBHOOK_SECRET || !Buffer.isBuffer(rawBody)) return "secret-or-body-unavailable";
+
+  const provided = req.header(headerName).trim().replace(/^sha(?:256|512)=/i, "");
+  const id = req.header("moniepoint-webhook-id") || "";
+  const ts =
+    req.header("moniepoint-webhook-timestamp") ||
+    req.header("x-moniepoint-timestamp") ||
+    req.header("x-timestamp") ||
+    req.header("timestamp") ||
+    "";
+  const body = rawBody.toString("utf8");
+  const inputs = {
+    body,
+    "timestamp.body": `${ts}.${body}`,
+    "id__timestamp__body": `${id}__${ts}__${body}`,
+    "id.timestamp.body": `${id}.${ts}.${body}`,
+  };
+  for (const algo of ["sha256", "sha512"]) {
+    for (const enc of ["hex", "base64"]) {
+      for (const [label, input] of Object.entries(inputs)) {
+        const digest = crypto.createHmac(algo, WEBHOOK_SECRET).update(input).digest(enc);
+        const same = enc === "hex" ? digest === provided.toLowerCase() : digest === provided;
+        if (same) return `header=${headerName}; matches ${algo}-${enc} over ${label}`;
+      }
+    }
+  }
+  return `header=${headerName}; no known scheme matched (the secret in .env is probably not the one that signed this request)`;
+}
+
+// Records every request that reaches the webhook URL BEFORE any decision is made, so a delivery can
+// never silently disappear. Signature values are never stored; the body is truncated.
+async function captureInbound(req, rawBody, check, diagnosis) {
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS webhook_capture (
+        id BIGSERIAL PRIMARY KEY,
+        received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        method TEXT,
+        path TEXT,
+        ip TEXT,
+        header_names TEXT,
+        headers_seen JSONB,
+        body_bytes INTEGER,
+        body_preview TEXT,
+        verified BOOLEAN,
+        reason TEXT,
+        diagnosis TEXT
+      )
+    `);
+    const keep = [
+      "content-type",
+      "content-length",
+      "user-agent",
+      "moniepoint-webhook-id",
+      "moniepoint-webhook-timestamp",
+      "x-forwarded-for",
+      "x-forwarded-host",
+    ];
+    const headersSeen = {};
+    for (const k of keep) if (req.headers[k]) headersSeen[k] = req.headers[k];
+    await pool.query(
+      `INSERT INTO webhook_capture
+         (method, path, ip, header_names, headers_seen, body_bytes, body_preview, verified, reason, diagnosis)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10)`,
+      [
+        req.method,
+        req.originalUrl,
+        req.ip || null,
+        Object.keys(req.headers).join(","),
+        JSON.stringify(headersSeen),
+        Buffer.isBuffer(rawBody) ? rawBody.length : null,
+        Buffer.isBuffer(rawBody) ? rawBody.toString("utf8").slice(0, 8000) : null,
+        Boolean(check && check.ok),
+        check && check.reason ? check.reason : null,
+        diagnosis || null,
+      ]
+    );
+    await pool.query(
+      "DELETE FROM webhook_capture WHERE id NOT IN (SELECT id FROM webhook_capture ORDER BY id DESC LIMIT 500)"
+    );
+  } catch (err) {
+    console.error("Webhook capture failed", { code: err.code || "unknown", message: err.message });
+  }
+}
+
+function requireAdminKey(req, res, next) {
+  const provided = req.header("x-admin-api-key") || req.header("authorization")?.replace(/^Bearer\s+/i, "") || "";
+  if (!ADMIN_API_KEY || !timingSafeEqualText(provided, ADMIN_API_KEY)) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+  return next();
+}
+
+let cachedTicketTable = null;
+let cachedTicketColumns = null;
+
+async function resolveTicketTable() {
+  if (cachedTicketTable && cachedTicketColumns) {
+    return { table: cachedTicketTable, columns: cachedTicketColumns };
+  }
+
+  const candidateTables = ["payment_tickets", "tickets", "webhook_tickets"];
+  for (const tbl of candidateTables) {
+    const res = await pool.query(
+      `SELECT column_name
+       FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = $1`,
+      [tbl]
+    );
+    if (res.rows.length > 0) {
+      cachedTicketTable = tbl;
+      cachedTicketColumns = new Set(res.rows.map((r) => r.column_name));
+      return { table: tbl, columns: cachedTicketColumns };
+    }
+  }
+
+  throw new Error(
+    "No ticket table found in public schema (expected payment_tickets or tickets). Check schema.sql."
+  );
+}
+
+function pickCol(columns, candidates) {
+  for (const name of candidates) {
+    if (columns.has(name)) return name;
+  }
+  return null;
+}
+
+async function insertTicketIdempotent({ reference, amount, currency, payerName, payerEmail, rawPayload }) {
+  const { table, columns } = await resolveTicketTable();
+
+  const refCol = pickCol(columns, ["payment_reference", "transaction_reference", "reference", "tx_ref"]);
+  const amtCol = pickCol(columns, ["amount_paid", "amount", "amount_kobo", "amount_ngn"]);
+  const currCol = pickCol(columns, ["currency"]);
+  const nameCol = pickCol(columns, ["payer_name", "customer_name", "student_name"]);
+  const emailCol = pickCol(columns, ["payer_email", "customer_email", "email"]);
+  const rawCol = pickCol(columns, ["raw_payload", "payload", "event_data", "metadata"]);
+  const statusCol = pickCol(columns, ["status", "ticket_status", "issuance_status"]);
+
+  if (!refCol) {
+    throw new Error(`Table "${table}" is missing a reference column (e.g. payment_reference or reference).`);
+  }
+
+  const insertCols = [refCol];
+  const values = [reference];
+
+  if (amtCol && amount !== undefined && amount !== null) {
+    insertCols.push(amtCol);
+    values.push(amount);
+  }
+  if (currCol && currency) {
+    insertCols.push(currCol);
+    values.push(currency);
+  }
+  if (nameCol && payerName) {
+    insertCols.push(nameCol);
+    values.push(payerName);
+  }
+  if (emailCol && payerEmail) {
+    insertCols.push(emailCol);
+    values.push(payerEmail);
+  }
+  if (rawCol) {
+    insertCols.push(rawCol);
+    values.push(typeof rawPayload === "string" ? rawPayload : JSON.stringify(rawPayload));
+  }
+  if (statusCol) {
+    insertCols.push(statusCol);
+    values.push("PAID_UNISSUED");
+  }
+
+  const placeholders = insertCols.map((_, idx) => `$${idx + 1}`).join(", ");
+  const colList = insertCols.map((c) => `"${c}"`).join(", ");
+
+  const insertSql = `
+    INSERT INTO "${table}" (${colList})
+    VALUES (${placeholders})
+    ON CONFLICT ("${refCol}") DO NOTHING
+    RETURNING *
+  `;
+
+  const inserted = await pool.query(insertSql, values);
+  if (inserted.rows.length > 0) {
+    return { duplicate: false, ticket: inserted.rows[0] };
+  }
+
+  const existing = await pool.query(
+    `SELECT * FROM "${table}" WHERE "${refCol}" = $1 LIMIT 1`,
+    [reference]
+  );
+  return { duplicate: true, ticket: existing.rows[0] || null };
+}
+
+// Health check
+app.get("/health", async (req, res) => {
+  try {
+    await pool.query("SELECT 1");
+    res.json({ status: "ok", database: "connected" });
+  } catch (err) {
+    res.status(500).json({ status: "error", database: "disconnected", message: err.message });
+  }
+});
+
+// Shows in the server console whenever ANYTHING hits a webhook URL. If this never prints while the
+// bank says it is sending, the request is not reaching this machine (URL / tunnel / firewall problem).
+app.set("trust proxy", 1);
+app.use("/webhooks", (req, res, next) => {
+  console.info("Webhook request arrived", {
+    method: req.method,
+    path: req.originalUrl,
+    ip: req.ip,
+    userAgent: req.header("user-agent") || "",
+    headerNames: Object.keys(req.headers),
+  });
+  next();
+});
+
+// Open this URL in a browser (from your phone, on mobile data) to confirm the public URL reaches the server.
+app.get("/webhooks/moniepoint", (req, res) => {
+  res.status(200).json({ status: "ok", message: "Webhook endpoint reachable. Deliveries must be POST." });
+});
+
+// Raw body route for Moniepoint webhook verification
+app.post(
+  "/webhooks/moniepoint",
+  express.raw({ type: "*/*", limit: "2mb" }),
+  async (req, res) => {
+    let eventType = "unknown";
+    try {
+      if (!Buffer.isBuffer(req.body)) {
+        await logWebhookDelivery({ outcome: "rejected", httpStatus: 400, detail: "raw-body-not-captured" });
+        return res.status(400).json({ error: "Raw request body was not captured" });
+      }
+
+      const rawBody = req.body;
+      const check = verifyMoniepointRequest(req, rawBody);
+      const diagnosis = check.ok ? null : diagnoseSignature(req, rawBody);
+      await captureInbound(req, rawBody, check, diagnosis);
+      if (!check.ok) {
+        console.warn("Webhook authentication rejected", {
+          header: check.header,
+          format: check.format,
+          reason: check.reason,
+          diagnosis,
+        });
+        // Header NAMES only (never values) so a mismatch between what the sender sends and what we expect is visible.
+        await logWebhookDelivery({
+          outcome: "rejected",
+          httpStatus: 401,
+          detail: `${check.reason}; ${diagnosis}; headers=${Object.keys(req.headers).join(",")}`.slice(0, 500),
+        });
+        return res.status(401).json({ error: "Unauthorized" });
+      }
+
+      let parsed;
+      try {
+        parsed = JSON.parse(rawBody.toString("utf8"));
+      } catch {
+        await logWebhookDelivery({ outcome: "rejected", httpStatus: 400, detail: "invalid-json" });
+        return res.status(400).json({ error: "Invalid JSON payload" });
+      }
+
+      const {
+        eventData,
+        eventType: parsedEventType,
+        paymentStatus,
+        reference,
+        isPosEvent,
+      } = extractPaymentEvent(parsed, check.webhookId);
+      eventType = String(parsedEventType).trim().toUpperCase();
+
+      if (isPosEvent) {
+        // POS event types vary (e.g. V1_POS_AIRTIME_TRANSACTION), so judge success from the transaction itself.
+        if (!isPosSuccess(eventData)) {
+          await logWebhookDelivery({
+            eventType,
+            paymentReference: reference ? String(reference) : null,
+            outcome: "ignored",
+            httpStatus: 200,
+            detail: `pos-not-successful (status=${eventData.transactionStatus ?? "n/a"}, code=${eventData.responseCode ?? "n/a"})`,
+          });
+          console.info("Webhook event ignored", { eventType, reason: "pos-not-successful" });
+          return res.status(200).json({ status: "ignored", reason: "transaction_not_successful" });
+        }
+      } else {
+        const successfulEventTypes = new Set([
+          "SUCCESSFUL_TRANSACTION",
+          "COMPLETED_OFFLINE_PAYMENT",
+          "COMPLETED_OFFLINE_PAYMENTS",
+        ]);
+        if (!successfulEventTypes.has(eventType)) {
+          await logWebhookDelivery({ eventType, outcome: "ignored", httpStatus: 200, detail: `unsupported-event: ${eventType || "missing"}` });
+          console.info("Webhook event ignored", { eventType: eventType || "missing", reason: "unsupported-event" });
+          return res.status(200).json({ status: "ignored", reason: "unsupported_event" });
+        }
+      }
+
+      if (paymentStatus && String(paymentStatus).trim().toUpperCase() !== "PAID") {
+        await logWebhookDelivery({ eventType, paymentReference: reference ? String(reference) : null, outcome: "ignored", httpStatus: 200, detail: "payment-not-paid" });
+        console.info("Webhook event ignored", { eventType, reason: "payment-not-paid" });
+        return res.status(200).json({ status: "ignored", reason: "payment_not_paid" });
+      }
+
+      if (!reference) {
+        await logWebhookDelivery({ eventType, outcome: "rejected", httpStatus: 400, detail: "missing-reference" });
+        return res.status(400).json({ error: "Missing payment reference in payload" });
+      }
+
+      // Moniepoint POS amounts are integers in kobo; Monnify amounts are already in naira.
+      const amount = isPosEvent
+        ? Number(eventData.amount || 0) / 100
+        : eventData.amountPaid ?? eventData.amount ?? parsed.amountPaid ?? parsed.amount ?? 0;
+      const currency = eventData.currency || parsed.currency || "NGN";
+      const payerName = eventData.customer?.name || eventData.payerName || null;
+      const payerEmail = eventData.customer?.email || eventData.payerEmail || null;
+
+      const result = await insertTicketIdempotent({
+        reference: String(reference),
+        amount,
+        currency,
+        payerName,
+        payerEmail,
+        rawPayload: parsed,
+      });
+
+      console.info("Webhook payment persisted", {
+        eventType,
+        reference: String(reference),
+        signatureHeader: check.header,
+        signatureFormat: check.format,
+        duplicate: result.duplicate,
+      });
+
+      await logWebhookDelivery({
+        eventType,
+        paymentReference: String(reference),
+        outcome: result.duplicate ? "duplicate" : "ticket-created",
+        httpStatus: 200,
+      });
+      notifyDashboard();
+
+      if (result.duplicate) {
+        return res.status(200).json({
+          status: "duplicate_ignored",
+          reference: String(reference),
+          ticket: result.ticket,
+        });
+      }
+
+      return res.status(200).json({
+        status: "ticket_created",
+        reference: String(reference),
+        ticket: result.ticket,
+      });
+    } catch (err) {
+      console.error("Webhook processing failed", { eventType, code: err.code || "unknown", message: err.message });
+      await logWebhookDelivery({ eventType, outcome: "error", httpStatus: 500, detail: `${err.code || "unknown"}: ${err.message}`.slice(0, 300) });
+      return res.status(500).json({ error: "Internal server error" });
+    }
+  }
+);
+
+// JSON middleware for any non-webhook routes
+app.use(express.json());
+
+app.get("/api/dashboard/events", (req, res) => {
+  res.set({
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+  });
+  res.flushHeaders?.();
+  res.write(`data: ${JSON.stringify({ refreshedAt: new Date().toISOString() })}\n\n`);
+  dashboardClients.add(res);
+  req.on("close", () => dashboardClients.delete(res));
+});
+
+app.get("/api/dashboard/deliveries", async (req, res) => {
+  try {
+    await ensureWebhookDeliveryLog();
+    const { rows } = await pool.query(
+      `SELECT id, received_at, event_type, payment_reference, outcome, http_status, detail
+       FROM webhook_delivery_log
+       ORDER BY received_at DESC
+       LIMIT 100`
+    );
+    res.json({ deliveries: rows });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to load webhook deliveries" });
+  }
+});
+
+async function ensureWebhookDeliveryLog() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS webhook_delivery_log (
+      id BIGSERIAL PRIMARY KEY,
+      received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      event_type TEXT,
+      payment_reference TEXT,
+      outcome TEXT NOT NULL,
+      http_status INTEGER,
+      detail TEXT
+    )
+  `);
+  await pool.query("CREATE INDEX IF NOT EXISTS idx_webhook_delivery_received_at ON webhook_delivery_log (received_at DESC)");
+}
+
+async function ensureReceiptDetailsTable() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS receipt_details (
+      payment_reference TEXT PRIMARY KEY,
+      payment_date TEXT,
+      student_name TEXT,
+      parent_name TEXT,
+      student_class TEXT,
+      issued_by TEXT,
+      notes TEXT,
+      items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+      issued_at TIMESTAMPTZ,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT fk_receipt_payment
+        FOREIGN KEY (payment_reference)
+        REFERENCES payment_tickets(payment_reference)
+    )
+  `);
+  await pool.query("CREATE INDEX IF NOT EXISTS idx_receipt_details_issued_at ON receipt_details (issued_at DESC)");
+}
+
+async function requireTicket(req, res, next) {
+  const reference = String(req.params.reference || "");
+  if (!reference) return res.status(400).json({ error: "Missing payment reference" });
+  const result = await pool.query(
+    "SELECT payment_reference FROM payment_tickets WHERE payment_reference = $1 LIMIT 1",
+    [reference]
+  );
+  if (result.rows.length === 0) {
+    return res.status(404).json({ error: "Payment ticket not found" });
+  }
+  return next(reference);
+}
+
+app.post("/api/tickets/:reference/details", async (req, res) => {
+  try {
+    await requireTicket(req, res, async (reference) => {
+      const details = req.body || {};
+      const items = Array.isArray(details.itemsList) ? details.itemsList : [];
+      await pool.query(
+        `INSERT INTO receipt_details
+          (payment_reference, payment_date, student_name, parent_name, student_class, issued_by, notes, items_json, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, NOW())
+         ON CONFLICT (payment_reference)
+         DO UPDATE SET
+          payment_date = EXCLUDED.payment_date,
+          student_name = EXCLUDED.student_name,
+          parent_name = EXCLUDED.parent_name,
+          student_class = EXCLUDED.student_class,
+          issued_by = EXCLUDED.issued_by,
+          notes = EXCLUDED.notes,
+          items_json = EXCLUDED.items_json,
+          updated_at = NOW()`,
+        [
+          reference,
+          details.date || null,
+          details.studentName || null,
+          details.parentName || null,
+          details.studentClass || null,
+          details.issuedBy || null,
+          details.notes || null,
+          JSON.stringify(items),
+        ]
+      );
+      return res.status(200).json({ status: "details_saved", reference });
+    });
+  } catch (err) {
+    console.error("Receipt details save failed", { code: err.code || "unknown" });
+    return res.status(500).json({ error: "Failed to save receipt details" });
+  }
+});
+
+app.post("/api/tickets/:reference/issue", async (req, res) => {
+  try {
+    await requireTicket(req, res, async (reference) => {
+      await pool.query(
+        `INSERT INTO receipt_details (payment_reference, issued_at, updated_at)
+         VALUES ($1, NOW(), NOW())
+         ON CONFLICT (payment_reference)
+         DO UPDATE SET issued_at = COALESCE(receipt_details.issued_at, NOW()), updated_at = NOW()`,
+        [reference]
+      );
+      return res.status(200).json({ status: "issued", reference });
+    });
+  } catch (err) {
+    console.error("Ticket issue state update failed", { code: err.code || "unknown" });
+    return res.status(500).json({ error: "Failed to mark ticket issued" });
+  }
+});
+
+// Protected admin endpoint to inspect recent tickets
+app.get("/admin/tickets", requireAdminKey, async (req, res) => {
+  try {
+    const { table } = await resolveTicketTable();
+    const rows = await pool.query(`SELECT * FROM "${table}" ORDER BY 1 DESC LIMIT 50`);
+    res.json({ count: rows.rows.length, tickets: rows.rows });
+  } catch (err) {
+    console.error("Admin ticket query error:", err);
+    res.status(500).json({ error: "Failed to fetch tickets" });
+  }
+});
+// Protected: the last 20 raw webhook requests that reached this server (verified or not).
+app.get("/admin/webhook-capture", requireAdminKey, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, received_at, method, path, ip, header_names, headers_seen, body_bytes, body_preview,
+              verified, reason, diagnosis
+       FROM webhook_capture ORDER BY id DESC LIMIT 20`
+    );
+    res.json({ count: rows.length, captures: rows });
+  } catch (err) {
+    res.status(500).json({ error: "No captures yet or table unavailable", code: err.code || "unknown" });
+  }
+});
+
+// Serve the root frontend files (index.html, styles.css, script.js)
+app.use(express.static(path.join(__dirname, "..")));
+
+// Read-only ledger endpoint for the dashboard
+app.get("/api/dashboard/tickets", async (req, res) => {
+  try {
+    await ensureReceiptDetailsTable();
+    const { rows } = await pool.query(
+      `SELECT t.id, t.payment_reference, t.amount_paid, t.currency, t.payer_name,
+              t.status, t.created_at,
+              r.payment_date, r.student_name, r.parent_name, r.student_class,
+              r.issued_by, r.notes, r.items_json,
+              r.issued_at
+       FROM payment_tickets t
+       LEFT JOIN receipt_details r ON r.payment_reference = t.payment_reference
+       ORDER BY t.created_at DESC
+       LIMIT 100`
+    );
+    res.json({ tickets: rows });
+  } catch (err) {
+    console.error("Dashboard query failed:", err);
+    res.status(500).json({ error: "Failed to load tickets" });
+  }
+});
+
+// Start server only when executed directly
+if (require.main === module) {
+  pool
+    .query("SELECT 1")
+    .then(() => ensureReceiptDetailsTable())
+    .then(() => ensureWebhookDeliveryLog())
+    .then(() => {
+      app.listen(PORT, () => {
+        console.log(`Webhook receiver running on http://localhost:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error("Failed to connect to PostgreSQL on startup:", err.message);
+      process.exit(1);
+    });
+}
+
+module.exports = app;
+module.exports.verifyMoniepointRequest = verifyMoniepointRequest;
+module.exports.extractPaymentEvent = extractPaymentEvent;
+module.exports.isPosSuccess = isPosSuccess;
+module.exports.diagnoseSignature = diagnoseSignature;
