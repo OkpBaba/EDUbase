@@ -1,0 +1,303 @@
+const ISSUED_KEY = "edubase_issued_refs_v1";
+const DETAILS_KEY = "edubase_receipt_details_v1";
+let allTickets = [];
+let activeRef = null;
+
+function getIssuedRefs() {
+  try { return new Set(JSON.parse(localStorage.getItem(ISSUED_KEY) || "[]")); }
+  catch { return new Set(); }
+}
+
+function getAllDetails() {
+  try { return JSON.parse(localStorage.getItem(DETAILS_KEY) || "{}"); }
+  catch { return {}; }
+}
+
+function saveDetails(ref, details) {
+  const all = getAllDetails();
+  all[ref] = details;
+  localStorage.setItem(DETAILS_KEY, JSON.stringify(all));
+}
+
+async function markIssued(ref) {
+  try {
+    const res = await fetch(`/api/tickets/${encodeURIComponent(ref)}/issue`, { method: "POST" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    await loadTickets();
+  } catch (err) {
+    const refs = getIssuedRefs();
+    refs.add(ref);
+    localStorage.setItem(ISSUED_KEY, JSON.stringify([...refs]));
+    render();
+  }
+}
+
+function formatMoney(amount, currency = "NGN") {
+  const num = Number(amount || 0);
+  return currency === "NGN"
+    ? `₦${num.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`
+    : `${currency} ${num.toFixed(2)}`;
+}
+
+function createItemRow(item = { name: "", qty: "1", amount: "" }) {
+  const row = document.createElement("div");
+  row.className = "item-row";
+  row.innerHTML = `
+    <input type="text" class="item-name" placeholder="Item / fee (e.g. Tuition Term 1)" value="${item.name || ""}" required />
+    <input type="number" class="item-qty" min="1" placeholder="Qty" value="${item.qty || 1}" />
+    <input type="number" class="item-amount" min="0" step="0.01" placeholder="Amount (₦)" value="${item.amount || ""}" />
+    <button type="button" class="item-remove" title="Remove item">✕</button>
+  `;
+  row.querySelector(".item-remove").addEventListener("click", () => {
+    const list = document.getElementById("itemsList");
+    if (list.children.length > 1) row.remove();
+  });
+  return row;
+}
+
+function setItemRows(items) {
+  const list = document.getElementById("itemsList");
+  list.innerHTML = "";
+  const rows = Array.isArray(items) && items.length ? items : [{ name: "", qty: "1", amount: "" }];
+  rows.forEach((it) => list.appendChild(createItemRow(it)));
+}
+
+function openReceiptModal(ref) {
+  const ticket = allTickets.find((t) => t.payment_reference === ref);
+  if (!ticket) return;
+  activeRef = ref;
+
+  const saved = {
+    date: ticket.payment_date,
+    studentName: ticket.student_name,
+    parentName: ticket.parent_name,
+    studentClass: ticket.student_class,
+    issuedBy: ticket.issued_by,
+    notes: ticket.notes,
+    itemsList: Array.isArray(ticket.items_json) ? ticket.items_json : [],
+  };
+  const defaultDate = ticket.created_at
+    ? new Date(ticket.created_at).toLocaleString()
+    : new Date().toLocaleString();
+
+  document.getElementById("modalRef").textContent = ref;
+  document.getElementById("modalAmount").textContent = formatMoney(ticket.amount_paid, ticket.currency);
+  document.getElementById("fieldRef").value = ref;
+  document.getElementById("fieldDate").value = saved.date || defaultDate;
+  document.getElementById("fieldStudentName").value = saved.studentName || ticket.payer_name || "";
+  document.getElementById("fieldParentName").value = saved.parentName || "";
+  document.getElementById("fieldClass").value = saved.studentClass || "";
+  document.getElementById("fieldIssuedBy").value = saved.issuedBy || "";
+  document.getElementById("fieldNotes").value = saved.notes || "";
+
+  setItemRows(saved.itemsList);
+  document.getElementById("receiptModal").classList.remove("hidden");
+}
+
+function closeReceiptModal() {
+  document.getElementById("receiptModal").classList.add("hidden");
+  activeRef = null;
+}
+
+async function collectAndSaveForm() {
+  if (!activeRef) return null;
+  const itemsList = [...document.querySelectorAll("#itemsList .item-row")]
+    .map((row) => ({
+      name: row.querySelector(".item-name").value.trim(),
+      qty: row.querySelector(".item-qty").value.trim() || "1",
+      amount: row.querySelector(".item-amount").value.trim(),
+    }))
+    .filter((it) => it.name.length > 0);
+
+  const details = {
+    date: document.getElementById("fieldDate").value.trim(),
+    studentName: document.getElementById("fieldStudentName").value.trim(),
+    parentName: document.getElementById("fieldParentName").value.trim(),
+    studentClass: document.getElementById("fieldClass").value.trim(),
+    issuedBy: document.getElementById("fieldIssuedBy").value.trim(),
+    notes: document.getElementById("fieldNotes").value.trim(),
+    itemsList,
+  };
+  saveDetails(activeRef, details);
+  try {
+    const res = await fetch(`/api/tickets/${encodeURIComponent(activeRef)}/details`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(details),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  } catch (err) {
+    // Local storage remains a fallback until the server is reachable.
+  }
+  return details;
+}
+
+function printReceipt(ref, detailsOverride) {
+  const ticket = allTickets.find((t) => t.payment_reference === ref);
+  if (!ticket) return;
+  const details = detailsOverride || getAllDetails()[ref] || {};
+  const isIssued = Boolean(ticket.issued_at) || getIssuedRefs().has(ref);
+
+  document.getElementById("rRef").textContent = ticket.payment_reference;
+  document.getElementById("rDate").textContent =
+    details.date || (ticket.created_at ? new Date(ticket.created_at).toLocaleString() : "—");
+  document.getElementById("rStudentName").textContent = details.studentName || ticket.payer_name || "—";
+  document.getElementById("rParentName").textContent = details.parentName || "—";
+  document.getElementById("rClass").textContent = details.studentClass || "—";
+  document.getElementById("rAmount").textContent = formatMoney(ticket.amount_paid, ticket.currency);
+  document.getElementById("rStatus").textContent = ticket.status || "PAID_UNISSUED";
+  document.getElementById("rIssuance").textContent = isIssued ? "ISSUED" : "PENDING ISSUE";
+  document.getElementById("rIssuedBy").textContent = details.issuedBy || "—";
+  document.getElementById("rNotes").textContent = details.notes || "—";
+  document.getElementById("rPrintedAt").textContent = new Date().toLocaleString();
+
+  const itemsBody = document.getElementById("rItemsBody");
+  const list = Array.isArray(details.itemsList) ? details.itemsList : [];
+  itemsBody.innerHTML = list.length
+    ? list
+        .map(
+          (it, idx) => `
+      <tr>
+        <td>${idx + 1}</td>
+        <td>${it.name}</td>
+        <td>${it.qty || "1"}</td>
+        <td>${it.amount ? Number(it.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 }) : "—"}</td>
+      </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="4">—</td></tr>`;
+
+  window.print();
+}
+
+function render() {
+  const query = document.getElementById("searchInput").value.trim().toLowerCase();
+  const issuedRefs = getIssuedRefs();
+
+  const filtered = allTickets.filter((t) =>
+    `${t.payment_reference || ""} ${t.payer_name || ""}`.toLowerCase().includes(query)
+  );
+
+  const totalAmount = allTickets.reduce((sum, t) => sum + Number(t.amount_paid || 0), 0);
+  const pendingCount = allTickets.filter((t) =>
+    !t.issued_at && !issuedRefs.has(t.payment_reference)
+  ).length;
+
+  document.getElementById("totalAmount").textContent = formatMoney(totalAmount);
+  document.getElementById("ticketCount").textContent = String(allTickets.length);
+  document.getElementById("pendingIssuance").textContent = String(pendingCount);
+
+  const tbody = document.getElementById("ticketsBody");
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="muted">No matching payment tickets.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = filtered
+    .map((t) => {
+      const isIssued = Boolean(t.issued_at) || issuedRefs.has(t.payment_reference);
+      return `
+      <tr>
+        <td><code>${t.payment_reference}</code></td>
+        <td>${t.payer_name || "—"}</td>
+        <td>${formatMoney(t.amount_paid, t.currency)}</td>
+        <td class="status-ok">${t.status || "PAID_UNISSUED"}</td>
+        <td class="${isIssued ? "status-ok" : "status-warn"}">
+          ${isIssued ? "ISSUED" : "PENDING ISSUE"}
+        </td>
+        <td>${t.created_at ? new Date(t.created_at).toLocaleString() : "—"}</td>
+        <td>
+          <div class="action-group">
+            ${
+              isIssued
+                ? ""
+                : `<button class="secondary small" data-issue="${t.payment_reference}">Mark Issued</button>`
+            }
+            <button class="small" data-receipt="${t.payment_reference}">Receipt / Print</button>
+          </div>
+        </td>
+      </tr>
+    `;
+    })
+    .join("");
+
+  tbody.querySelectorAll("button[data-issue]").forEach((btn) => {
+    btn.addEventListener("click", () => markIssued(btn.dataset.issue));
+  });
+  tbody.querySelectorAll("button[data-receipt]").forEach((btn) => {
+    btn.addEventListener("click", () => openReceiptModal(btn.dataset.receipt));
+  });
+}
+
+async function loadDeliveryStatus() {
+  try {
+    const res = await fetch("/api/dashboard/deliveries");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const latest = (data.deliveries || [])[0];
+    const badge = document.getElementById("deliveryStatus");
+    if (!latest) {
+      badge.textContent = "Webhook: No deliveries";
+      return;
+    }
+    const outcome = String(latest.outcome).replaceAll("-", " ").toUpperCase();
+    badge.textContent = `Webhook: ${outcome}`;
+    badge.title = `Received ${new Date(latest.received_at).toLocaleString()} - HTTP ${latest.http_status}`;
+  } catch (err) {
+    document.getElementById("deliveryStatus").textContent = "Webhook: Status unavailable";
+  }
+}
+
+async function loadTickets() {
+  try {
+    const res = await fetch("/api/dashboard/tickets");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    allTickets = data.tickets || [];
+    render();
+  } catch (err) {
+    document.getElementById("ticketsBody").innerHTML =
+      `<tr><td colspan="7" class="muted">Could not load tickets (${err.message}). Start the server and check /api/dashboard/tickets.</td></tr>`;
+  }
+}
+
+document.getElementById("refreshBtn").addEventListener("click", loadTickets);
+document.getElementById("searchInput").addEventListener("input", render);
+document.getElementById("closeModalBtn").addEventListener("click", closeReceiptModal);
+document.getElementById("addItemBtn").addEventListener("click", () => {
+  document.getElementById("itemsList").appendChild(createItemRow());
+});
+
+document.getElementById("receiptForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await collectAndSaveForm();
+  await loadTickets();
+  closeReceiptModal();
+});
+
+document.getElementById("printBtn").addEventListener("click", async () => {
+  const form = document.getElementById("receiptForm");
+  if (!form.reportValidity()) return;
+  const ref = activeRef;
+  const details = await collectAndSaveForm();
+  await loadTickets();
+  if (ref) printReceipt(ref, details);
+});
+
+loadTickets();
+loadDeliveryStatus();
+
+try {
+  const deliveryEvents = new EventSource("/api/dashboard/events");
+  deliveryEvents.addEventListener("message", () => {
+    loadTickets();
+    loadDeliveryStatus();
+  });
+  deliveryEvents.onerror = () => {
+    if (!window.__edubasePolling) {
+      window.__edubasePolling = setInterval(loadTickets, 10000);
+    }
+  };
+} catch (err) {
+  setInterval(loadTickets, 10000);
+}

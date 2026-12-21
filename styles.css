@@ -1,0 +1,223 @@
+:root {
+  --bg: #0c0d10;
+  --panel: #15171c;
+  --border: #2a2e39;
+  --gold: #d4af37;
+  --gold-soft: rgba(212, 175, 55, 0.14);
+  --text: #f3f4f6;
+  --muted: #9ca3af;
+  --ok: #22c55e;
+  --warn: #f59e0b;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 1rem 1.5rem;
+  border-bottom: 1px solid var(--border);
+  background: #101216;
+}
+
+.brand { display: flex; align-items: center; gap: 0.75rem; }
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  background: var(--gold);
+  color: #111;
+  font-weight: 800;
+}
+.brand h1 { margin: 0; font-size: 1.15rem; letter-spacing: 0.06em; color: var(--gold); }
+.brand p { margin: 0; font-size: 0.82rem; color: var(--muted); }
+
+.actions { display: flex; gap: 0.5rem; }
+input, button {
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  padding: 0.55rem 0.8rem;
+  font-size: 0.9rem;
+}
+input { background: var(--panel); color: var(--text); min-width: 220px; }
+button {
+  background: var(--gold);
+  color: #111;
+  font-weight: 600;
+  cursor: pointer;
+  border-color: var(--gold);
+}
+button.secondary {
+  background: transparent;
+  color: var(--gold);
+  border-color: var(--gold);
+}
+
+.container { max-width: 1180px; margin: 1.5rem auto; padding: 0 1.25rem; display: grid; gap: 1.25rem; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
+.card, .panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1rem 1.2rem;
+}
+.card span { color: var(--muted); font-size: 0.85rem; }
+.card strong { display: block; margin-top: 0.35rem; font-size: 1.5rem; color: var(--gold); }
+
+.panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.9rem; }
+.panel-head h2 { margin: 0; font-size: 1rem; }
+.badge {
+  font-size: 0.78rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 999px;
+  background: var(--gold-soft);
+  color: var(--gold);
+  border: 1px solid rgba(212, 175, 55, 0.35);
+}
+
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+th, td { padding: 0.7rem 0.6rem; border-bottom: 1px solid var(--border); text-align: left; }
+th { color: var(--muted); font-weight: 600; }
+.status-ok { color: var(--ok); font-weight: 600; }
+.status-warn { color: var(--warn); font-weight: 600; }
+.muted { color: var(--muted); text-align: center; }
+.action-group { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+button.small { padding: 0.38rem 0.65rem; font-size: 0.8rem; }
+
+.modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.72);
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  z-index: 100;
+}
+.modal.hidden { display: none; }
+.modal-card {
+  width: 100%;
+  max-width: 480px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 1.25rem;
+}
+.modal-head { display: flex; justify-content: space-between; align-items: center; }
+.modal-head h3 { margin: 0; color: var(--gold); }
+.modal-sub { margin: 0.5rem 0 1rem; font-size: 0.88rem; color: var(--muted); }
+.modal-card form { display: grid; gap: 0.85rem; }
+.modal-card label { display: grid; gap: 0.35rem; font-size: 0.85rem; color: var(--muted); }
+.modal-card input, .modal-card textarea {
+  width: 100%;
+  background: #0c0d10;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.55rem 0.75rem;
+  font-family: inherit;
+  font-size: 0.9rem;
+}
+.modal-actions { display: flex; gap: 0.6rem; justify-content: flex-end; margin-top: 0.4rem; }
+
+.print-only { display: none; }
+
+@media print {
+  body { background: #fff; color: #111; }
+  .no-print { display: none !important; }
+  .print-only { display: block !important; padding: 1.5rem; }
+  .receipt-box {
+    max-width: 680px;
+    margin: 0 auto;
+    border: 2px solid #111;
+    padding: 1.5rem;
+    font-family: system-ui, -apple-system, sans-serif;
+  }
+  .receipt-header { text-align: center; margin-bottom: 1rem; }
+  .receipt-header h2 { margin: 0; letter-spacing: 0.04em; }
+  .receipt-header p { margin: 0.25rem 0 0; font-size: 0.88rem; color: #444; }
+  .receipt-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.65rem 1.25rem;
+    margin: 1rem 0;
+    font-size: 0.92rem;
+  }
+  .receipt-section { margin: 0.9rem 0; font-size: 0.92rem; }
+  .receipt-section p { margin: 0.25rem 0 0; white-space: pre-wrap; }
+  .receipt-footer {
+    margin-top: 2rem;
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.85rem;
+  }
+}
+.modal-wide { max-width: 620px; max-height: 92vh; overflow-y: auto; }
+.form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+}
+.modal-card input[readonly] {
+  opacity: 0.75;
+  cursor: not-allowed;
+}
+.items-box {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.75rem;
+  background: rgba(255, 255, 255, 0.02);
+}
+.items-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.85rem;
+  color: var(--muted);
+  margin-bottom: 0.6rem;
+}
+.items-list { display: grid; gap: 0.5rem; }
+.item-row {
+  display: grid;
+  grid-template-columns: 1fr 72px 115px auto;
+  gap: 0.45rem;
+  align-items: center;
+}
+.item-remove {
+  background: transparent;
+  color: #ef4444;
+  border: 1px solid #442426;
+  padding: 0.45rem 0.6rem;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+@media print {
+  .receipt-items-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 1rem 0;
+    font-size: 0.9rem;
+  }
+  .receipt-items-table th,
+  .receipt-items-table td {
+    border: 1px solid #222;
+    padding: 0.45rem 0.6rem;
+    text-align: left;
+    color: #111;
+  }
+  .receipt-items-table th {
+    background: #f3f4f6;
+  }
+}

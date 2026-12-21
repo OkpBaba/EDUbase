@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EDUBASE — School Owner Payment & Store Desk</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar no-print">
+    <div class="brand">
+      <span class="brand-mark">EB</span>
+      <div>
+        <h1>EDUBASE</h1>
+        <p>Immutable Payment Ledger &amp; Store Issuance</p>
+      </div>
+    </div>
+    <div class="actions">
+      <input id="searchInput" type="search" placeholder="Search reference or payer..." />
+      <button id="refreshBtn" type="button">Refresh</button>
+    </div>
+  </header>
+
+  <main class="container no-print">
+    <section class="kpis">
+      <article class="card">
+        <span>Total Confirmed Payments</span>
+        <strong id="totalAmount">₦0.00</strong>
+      </article>
+      <article class="card">
+        <span>Tickets Logged</span>
+        <strong id="ticketCount">0</strong>
+      </article>
+      <article class="card">
+        <span>Pending Store Issuance</span>
+        <strong id="pendingIssuance">0</strong>
+      </article>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Payment Tickets (Read-Only / DB Locked)</h2>
+        <div>
+          <span id="deliveryStatus" class="badge">Webhook: Checking...</span>
+          <span class="badge">UPDATE &amp; DELETE Disabled</span>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Ref</th>
+              <th>Payer</th>
+              <th>Amount</th>
+              <th>Payment Status</th>
+              <th>Store Issuance</th>
+              <th>Logged At</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="ticketsBody">
+            <tr><td colspan="7" class="muted">Loading tickets...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Receipt Details Modal -->
+  <div id="receiptModal" class="modal hidden no-print">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3>Receipt Details</h3>
+        <button id="closeModalBtn" type="button" class="secondary">Close</button>
+      </div>
+      <p class="modal-sub">
+        Locked Ref: <code id="modalRef">—</code> &bull;
+        Amount: <strong id="modalAmount">—</strong>
+      </p>
+
+      <form id="receiptForm">
+        <div class="form-grid">
+          <label>
+            Transaction Reference *
+            <input id="fieldRef" type="text" readonly required />
+          </label>
+          <label>
+            Payment Date *
+            <input id="fieldDate" type="text" required />
+          </label>
+          <label>
+            Student Name *
+            <input id="fieldStudentName" type="text" placeholder="e.g. Chidi Okafor" required />
+          </label>
+          <label>
+            Parent / Guardian Name *
+            <input id="fieldParentName" type="text" placeholder="e.g. Mr. &amp; Mrs. Okafor" required />
+          </label>
+          <label>
+            Student Class / Section *
+            <input id="fieldClass" type="text" placeholder="e.g. JSS 1A / Primary 4" required />
+          </label>
+          <label>
+            Issued By (Staff Name)
+            <input id="fieldIssuedBy" type="text" placeholder="e.g. Mrs. Okafor (Bursar)" />
+          </label>
+        </div>
+
+        <div class="items-box">
+          <div class="items-head">
+            <span>What This Payment Is For (Items / Fees) *</span>
+            <button id="addItemBtn" type="button" class="secondary small">+ Add Item</button>
+          </div>
+          <div id="itemsList" class="items-list"></div>
+        </div>
+
+        <label>
+          Notes / Store Remarks
+          <input id="fieldNotes" type="text" placeholder="e.g. Uniform collected in full" />
+        </label>
+
+        <div class="modal-actions">
+          <button type="submit">Save Details</button>
+          <button id="printBtn" type="button" class="secondary">Save &amp; Print Receipt</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Printable Receipt (Only visible when printing) -->
+  <section id="printArea" class="print-only">
+    <div class="receipt-box">
+      <div class="receipt-header">
+        <h2>EDUBASE OFFICIAL PAYMENT RECEIPT</h2>
+        <p>Verified Immutable Bank Webhook Record</p>
+      </div>
+      <hr />
+      <div class="receipt-grid">
+        <div><strong>Transaction Ref:</strong> <span id="rRef">—</span></div>
+        <div><strong>Date:</strong> <span id="rDate">—</span></div>
+        <div><strong>Student Name:</strong> <span id="rStudentName">—</span></div>
+        <div><strong>Parent Name:</strong> <span id="rParentName">—</span></div>
+        <div><strong>Class / Section:</strong> <span id="rClass">—</span></div>
+        <div><strong>Amount Paid:</strong> <span id="rAmount">—</span></div>
+        <div><strong>Payment Status:</strong> <span id="rStatus">—</span></div>
+        <div><strong>Store Issuance:</strong> <span id="rIssuance">—</span></div>
+      </div>
+
+      <table class="receipt-items-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Item / Fee Description</th>
+            <th>Qty</th>
+            <th>Amount (₦)</th>
+          </tr>
+        </thead>
+        <tbody id="rItemsBody"></tbody>
+      </table>
+
+      <div class="receipt-section">
+        <strong>Issued By:</strong> <span id="rIssuedBy">—</span>
+      </div>
+      <div class="receipt-section">
+        <strong>Notes / Remarks:</strong>
+        <p id="rNotes">—</p>
+      </div>
+      <div class="receipt-footer">
+        <div>Authorized Signature: ______________________</div>
+        <div>Printed: <span id="rPrintedAt">—</span></div>
+      </div>
+    </div>
+  </section>
+
+  <script src="script.js"></script>
+</body>
+</html>
