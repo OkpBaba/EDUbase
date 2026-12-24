@@ -9,6 +9,10 @@ const PORT = Number(process.env.PORT) || 3000;
 const DATABASE_URL = process.env.DATABASE_URL;
 const WEBHOOK_SECRET = process.env.MONIEPOINT_WEBHOOK_SECRET || "";
 const ADMIN_API_KEY = process.env.ADMIN_API_KEY || "";
+const TENANT_BASE_DOMAIN = (process.env.TENANT_BASE_DOMAIN || "").trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+const LOCAL_DEFAULT_SCHOOL_ID = /^[1-9]\d*$/.test(process.env.LOCAL_DEFAULT_SCHOOL_ID || "")
+  ? process.env.LOCAL_DEFAULT_SCHOOL_ID
+  : "1";
 const MAX_AGE_SECONDS = Number(process.env.WEBHOOK_MAX_AGE_SECONDS) || 300;
 
 if (!DATABASE_URL) {
@@ -27,26 +31,26 @@ const pool = new Pool({
 });
 
 const app = express();
-const dashboardClients = new Set();
+const dashboardClients = new Map();
 
-async function logWebhookDelivery({ eventType = null, paymentReference = null, outcome, httpStatus, detail = null }) {
+async function logWebhookDelivery({ schoolId, eventType = null, paymentReference = null, outcome, httpStatus, detail = null }) {
   try {
     await ensureWebhookDeliveryLog();
     await pool.query(
       `INSERT INTO webhook_delivery_log
-       (event_type, payment_reference, outcome, http_status, detail)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [eventType, paymentReference, outcome, httpStatus, detail]
+       (school_id, event_type, payment_reference, outcome, http_status, detail)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [schoolId, eventType, paymentReference, outcome, httpStatus, detail]
     );
   } catch (err) {
     console.error("Webhook delivery log failed", { code: err.code || "unknown" });
   }
 }
 
-function notifyDashboard() {
+function notifyDashboard(schoolId) {
   const payload = `data: ${JSON.stringify({ refreshedAt: new Date().toISOString() })}\n\n`;
-  for (const response of dashboardClients) {
-    response.write(payload);
+  for (const [response, clientSchoolId] of dashboardClients) {
+    if (String(clientSchoolId) === String(schoolId)) response.write(payload);
   }
 }
 
@@ -248,6 +252,7 @@ async function captureInbound(req, rawBody, check, diagnosis) {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS webhook_capture (
         id BIGSERIAL PRIMARY KEY,
+        school_id BIGINT NOT NULL REFERENCES schools(id),
         received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         method TEXT,
         path TEXT,
@@ -274,9 +279,10 @@ async function captureInbound(req, rawBody, check, diagnosis) {
     for (const k of keep) if (req.headers[k]) headersSeen[k] = req.headers[k];
     await pool.query(
       `INSERT INTO webhook_capture
-         (method, path, ip, header_names, headers_seen, body_bytes, body_preview, verified, reason, diagnosis)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10)`,
+         (school_id, method, path, ip, header_names, headers_seen, body_bytes, body_preview, verified, reason, diagnosis)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11)`,
       [
+        req.schoolId,
         req.method,
         req.originalUrl,
         req.ip || null,
@@ -290,7 +296,11 @@ async function captureInbound(req, rawBody, check, diagnosis) {
       ]
     );
     await pool.query(
-      "DELETE FROM webhook_capture WHERE id NOT IN (SELECT id FROM webhook_capture ORDER BY id DESC LIMIT 500)"
+      `DELETE FROM webhook_capture
+       WHERE school_id = $1 AND id NOT IN (
+         SELECT id FROM webhook_capture WHERE school_id = $1 ORDER BY id DESC LIMIT 500
+       )`,
+      [req.schoolId]
     );
   } catch (err) {
     console.error("Webhook capture failed", { code: err.code || "unknown", message: err.message });
@@ -298,23 +308,117 @@ async function captureInbound(req, rawBody, check, diagnosis) {
 }
 
 function requireAdminKey(req, res, next) {
-  const authorization = req.header("authorization") || "";
-  const bearerMatch = authorization.match(/^Bearer\s+(.+)$/i);
-  const adminHeader = req.header("x-admin-key") || req.header("x-admin-api-key") || "";
-  const provided = (
-    adminHeader ||
-    (bearerMatch && bearerMatch[1]) ||
-    ""
-  ).trim();
+  const provided = getProvidedAdminKey(req);
+  if (!provided) return res.status(401).json({ error: "Unauthorized" });
+  if (!req.schoolSlug || !req.schoolId) return res.status(404).json({ error: "School tenant not found" });
 
-  if (!provided) {
-    const hasCredential = Boolean(adminHeader.trim() || authorization.trim());
-    return res.status(hasCredential ? 403 : 401).json({ error: hasCredential ? "Forbidden" : "Unauthorized" });
+  const storedHash = String(req.schoolAdminApiKeyHash || "").trim();
+  if (storedHash) {
+    const expectedHash = storedHash.replace(/^sha256[:$]/i, "");
+    const providedHash = crypto.createHash("sha256").update(provided, "utf8").digest("hex");
+    if (!timingSafeEqualHex(providedHash, expectedHash)) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+    return next();
   }
+
+  const localHost = isLocalHost(req.headers.host);
+  if (
+    process.env.NODE_ENV !== "production" &&
+    localHost &&
+    req.schoolSlug === "default" &&
+    ADMIN_API_KEY &&
+    timingSafeEqualText(provided, ADMIN_API_KEY)
+  ) {
+    return next();
+  }
+  return res.status(403).json({ error: "Forbidden" });
+}
+
+function requirePlatformAdminKey(req, res, next) {
+  const provided = getProvidedAdminKey(req);
+  if (!provided) return res.status(401).json({ error: "Unauthorized" });
   if (!ADMIN_API_KEY || !timingSafeEqualText(provided, ADMIN_API_KEY)) {
     return res.status(403).json({ error: "Forbidden" });
   }
   return next();
+}
+
+function getProvidedAdminKey(req) {
+  const authorization = req.header("authorization") || "";
+  const bearerMatch = authorization.match(/^Bearer\s+(.+)$/i);
+  const adminHeader = req.header("x-admin-key") || req.header("x-admin-api-key") || "";
+  return (adminHeader || (bearerMatch && bearerMatch[1]) || "").trim();
+}
+
+function normalizeHost(host) {
+  const value = String(host || "").trim().toLowerCase();
+  if (!value || /[\/?#@\s]/.test(value)) return "";
+  if (value.startsWith("[")) {
+    const closingBracket = value.indexOf("]");
+    return closingBracket > 0 ? value.slice(0, closingBracket + 1) : "";
+  }
+  return value.replace(/:\d+$/, "").replace(/\.$/, "");
+}
+
+function isLocalHost(host) {
+  return new Set(["localhost", "127.0.0.1", "[::1]"]).has(normalizeHost(host));
+}
+
+function parseSchoolSlug(host) {
+  const hostname = normalizeHost(host);
+  if (!hostname) return null;
+  const baseDomain = normalizeHost(TENANT_BASE_DOMAIN);
+  if (baseDomain && hostname.endsWith(`.${baseDomain}`)) {
+    const slug = hostname.slice(0, -(baseDomain.length + 1));
+    return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(slug) ? slug : null;
+  }
+  if (process.env.NODE_ENV !== "production" && isLocalHost(hostname)) return "default";
+  return null;
+}
+
+function tenantIdSql(req) {
+  const id = String(req.schoolId || "");
+  if (!/^[1-9]\d*$/.test(id)) throw new Error("Resolved school id is invalid");
+  return id;
+}
+
+async function resolveSchoolTenant(req, res, next) {
+  const slug = parseSchoolSlug(req.headers.host);
+  if (!slug) return res.status(404).json({ error: "School tenant not found" });
+  req.schoolSlug = slug;
+
+  const providedKey = getProvidedAdminKey(req);
+  const localDefaultFallback = process.env.NODE_ENV !== "production" &&
+    isLocalHost(req.headers.host) &&
+    slug === "default" &&
+    Boolean(ADMIN_API_KEY);
+  const localWithoutCredential = process.env.NODE_ENV !== "production" &&
+    isLocalHost(req.headers.host) &&
+    slug === "default" &&
+    !providedKey;
+
+  if (localDefaultFallback || localWithoutCredential) {
+    req.schoolId = LOCAL_DEFAULT_SCHOOL_ID;
+    req.schoolName = "EDUBASE Default School";
+    req.schoolAdminApiKeyHash = "";
+    return next();
+  }
+
+  try {
+    const { rows } = await pool.query(
+      "SELECT id, slug, name, admin_api_key_hash FROM schools WHERE slug = $1 AND status = 'active'",
+      [slug]
+    );
+    if (!rows.length) return res.status(404).json({ error: "School tenant not found" });
+    req.schoolId = rows[0].id;
+    req.schoolName = rows[0].name;
+    req.schoolAdminApiKeyHash = rows[0].admin_api_key_hash;
+    return next();
+  } catch (err) {
+    console.error("School tenant resolution failed", { code: err.code || "unknown" });
+    return res.status(500).json({ error: "Unable to resolve school tenant" });
+  }
 }
 
 let cachedTicketTable = null;
@@ -352,9 +456,12 @@ function pickCol(columns, candidates) {
   return null;
 }
 
-async function insertTicketIdempotent({ reference, amount, currency, payerName, payerEmail, rawPayload }) {
+async function insertTicketIdempotent({ schoolId, reference, amount, currency, payerName, payerEmail, rawPayload }) {
   const { table, columns } = await resolveTicketTable();
 
+  if (!columns.has("school_id")) {
+    throw new Error(`Table "${table}" is missing the required school_id tenant column.`);
+  }
   const refCol = pickCol(columns, ["payment_reference", "transaction_reference", "reference", "tx_ref"]);
   const amtCol = pickCol(columns, ["amount_paid", "amount", "amount_kobo", "amount_ngn"]);
   const currCol = pickCol(columns, ["currency"]);
@@ -367,8 +474,8 @@ async function insertTicketIdempotent({ reference, amount, currency, payerName, 
     throw new Error(`Table "${table}" is missing a reference column (e.g. payment_reference or reference).`);
   }
 
-  const insertCols = [refCol];
-  const values = [reference];
+  const insertCols = ["school_id", refCol];
+  const values = [schoolId, reference];
 
   if (amtCol && amount !== undefined && amount !== null) {
     insertCols.push(amtCol);
@@ -411,10 +518,14 @@ async function insertTicketIdempotent({ reference, amount, currency, payerName, 
   }
 
   const existing = await pool.query(
-    `SELECT * FROM "${table}" WHERE "${refCol}" = $1 LIMIT 1`,
-    [reference]
+    `SELECT * FROM "${table}" WHERE "${refCol}" = $1 AND school_id = $2 LIMIT 1`,
+    [reference, schoolId]
   );
-  return { duplicate: true, ticket: existing.rows[0] || null };
+  return {
+    duplicate: true,
+    ticket: existing.rows[0] || null,
+    crossTenantReferenceConflict: existing.rows.length === 0,
+  };
 }
 
 // Health check
@@ -430,6 +541,7 @@ app.get("/health", async (req, res) => {
 // Shows in the server console whenever ANYTHING hits a webhook URL. If this never prints while the
 // bank says it is sending, the request is not reaching this machine (URL / tunnel / firewall problem).
 app.set("trust proxy", 1);
+app.use("/webhooks", resolveSchoolTenant);
 app.use("/webhooks", (req, res, next) => {
   console.info("Webhook request arrived", {
     method: req.method,
@@ -454,7 +566,7 @@ app.post(
     let eventType = "unknown";
     try {
       if (!Buffer.isBuffer(req.body)) {
-        await logWebhookDelivery({ outcome: "rejected", httpStatus: 400, detail: "raw-body-not-captured" });
+        await logWebhookDelivery({ schoolId: req.schoolId, outcome: "rejected", httpStatus: 400, detail: "raw-body-not-captured" });
         return res.status(400).json({ error: "Raw request body was not captured" });
       }
 
@@ -471,6 +583,7 @@ app.post(
         });
         // Header NAMES only (never values) so a mismatch between what the sender sends and what we expect is visible.
         await logWebhookDelivery({
+          schoolId: req.schoolId,
           outcome: "rejected",
           httpStatus: 401,
           detail: `${check.reason}; ${diagnosis}; headers=${Object.keys(req.headers).join(",")}`.slice(0, 500),
@@ -482,7 +595,7 @@ app.post(
       try {
         parsed = JSON.parse(rawBody.toString("utf8"));
       } catch {
-        await logWebhookDelivery({ outcome: "rejected", httpStatus: 400, detail: "invalid-json" });
+        await logWebhookDelivery({ schoolId: req.schoolId, outcome: "rejected", httpStatus: 400, detail: "invalid-json" });
         return res.status(400).json({ error: "Invalid JSON payload" });
       }
 
@@ -499,6 +612,7 @@ app.post(
         // POS event types vary (e.g. V1_POS_AIRTIME_TRANSACTION), so judge success from the transaction itself.
         if (!isPosSuccess(eventData)) {
           await logWebhookDelivery({
+            schoolId: req.schoolId,
             eventType,
             paymentReference: reference ? String(reference) : null,
             outcome: "ignored",
@@ -515,20 +629,20 @@ app.post(
           "COMPLETED_OFFLINE_PAYMENTS",
         ]);
         if (!successfulEventTypes.has(eventType)) {
-          await logWebhookDelivery({ eventType, outcome: "ignored", httpStatus: 200, detail: `unsupported-event: ${eventType || "missing"}` });
+          await logWebhookDelivery({ schoolId: req.schoolId, eventType, outcome: "ignored", httpStatus: 200, detail: `unsupported-event: ${eventType || "missing"}` });
           console.info("Webhook event ignored", { eventType: eventType || "missing", reason: "unsupported-event" });
           return res.status(200).json({ status: "ignored", reason: "unsupported_event" });
         }
       }
 
       if (paymentStatus && String(paymentStatus).trim().toUpperCase() !== "PAID") {
-        await logWebhookDelivery({ eventType, paymentReference: reference ? String(reference) : null, outcome: "ignored", httpStatus: 200, detail: "payment-not-paid" });
+        await logWebhookDelivery({ schoolId: req.schoolId, eventType, paymentReference: reference ? String(reference) : null, outcome: "ignored", httpStatus: 200, detail: "payment-not-paid" });
         console.info("Webhook event ignored", { eventType, reason: "payment-not-paid" });
         return res.status(200).json({ status: "ignored", reason: "payment_not_paid" });
       }
 
       if (!reference) {
-        await logWebhookDelivery({ eventType, outcome: "rejected", httpStatus: 400, detail: "missing-reference" });
+        await logWebhookDelivery({ schoolId: req.schoolId, eventType, outcome: "rejected", httpStatus: 400, detail: "missing-reference" });
         return res.status(400).json({ error: "Missing payment reference in payload" });
       }
 
@@ -541,6 +655,7 @@ app.post(
       const payerEmail = eventData.customer?.email || eventData.payerEmail || null;
 
       const result = await insertTicketIdempotent({
+        schoolId: req.schoolId,
         reference: String(reference),
         amount,
         currency,
@@ -558,14 +673,20 @@ app.post(
       });
 
       await logWebhookDelivery({
+        schoolId: req.schoolId,
         eventType,
         paymentReference: String(reference),
-        outcome: result.duplicate ? "duplicate" : "ticket-created",
-        httpStatus: 200,
+        outcome: result.crossTenantReferenceConflict
+          ? "reference-conflict"
+          : result.duplicate ? "duplicate" : "ticket-created",
+        httpStatus: result.crossTenantReferenceConflict ? 409 : 200,
       });
 
       if (result.duplicate) {
-        notifyDashboard();
+        if (result.crossTenantReferenceConflict) {
+          return res.status(409).json({ error: "Payment reference conflicts with an existing ticket" });
+        }
+        notifyDashboard(req.schoolId);
         return res.status(200).json({
           status: "duplicate_ignored",
           reference: String(reference),
@@ -586,7 +707,7 @@ app.post(
         }
       }
 
-      notifyDashboard();
+      notifyDashboard(req.schoolId);
       return res.status(200).json({
         status: "ticket_created",
         reference: String(reference),
@@ -594,7 +715,7 @@ app.post(
       });
     } catch (err) {
       console.error("Webhook processing failed", { eventType, code: err.code || "unknown", message: err.message });
-      await logWebhookDelivery({ eventType, outcome: "error", httpStatus: 500, detail: `${err.code || "unknown"}: ${err.message}`.slice(0, 300) });
+      await logWebhookDelivery({ schoolId: req.schoolId, eventType, outcome: "error", httpStatus: 500, detail: `${err.code || "unknown"}: ${err.message}`.slice(0, 300) });
       return res.status(500).json({ error: "Internal server error" });
     }
   }
@@ -603,8 +724,8 @@ app.post(
 // JSON middleware for any non-webhook routes
 app.use(express.json());
 
-// Protect every dashboard endpoint, including routes registered below this middleware.
-app.use("/api/dashboard", requireAdminKey);
+// Resolve each host tenant before checking its school-specific admin key.
+app.use("/api/dashboard", resolveSchoolTenant, requireAdminKey);
 
 const STAFF_ROLES = new Set(["owner", "admin", "bursar", "storekeeper", "teacher"]);
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -649,12 +770,24 @@ function handleProfileWriteError(res, error, action) {
 app.get("/api/dashboard/classes", async (req, res) => {
   try {
     const { rows } = await pool.query(
-      "SELECT id, name, level, section, created_at FROM classes ORDER BY level, name, section NULLS FIRST, id"
+      `SELECT id, name, level, section, created_at
+       FROM classes WHERE school_id = ${tenantIdSql(req)}
+       ORDER BY level, name, section NULLS FIRST, id`
     );
     return res.json({ classes: rows });
   } catch (err) {
     return handleProfileWriteError(res, err, "Failed to load classes");
   }
+});
+
+app.get("/api/dashboard/school", (req, res) => {
+  return res.json({
+    school: {
+      id: req.schoolId,
+      slug: req.schoolSlug,
+      name: req.schoolName,
+    },
+  });
 });
 
 app.post("/api/dashboard/classes", async (req, res) => {
@@ -672,8 +805,8 @@ app.post("/api/dashboard/classes", async (req, res) => {
 
   try {
     const { rows } = await pool.query(
-      `INSERT INTO classes (name, level, section)
-       VALUES ($1, $2, $3)
+      `INSERT INTO classes (name, level, section, school_id)
+       VALUES ($1, $2, $3, ${tenantIdSql(req)})
        RETURNING id, name, level, section, created_at`,
       [name, level, section.value]
     );
@@ -688,7 +821,8 @@ app.get("/api/dashboard/students", async (req, res) => {
     const { rows } = await pool.query(
       `SELECT s.*, c.name AS current_class_name, c.level AS current_class_level, c.section AS current_class_section
        FROM students s
-       LEFT JOIN classes c ON c.id = s.current_class_id
+       LEFT JOIN classes c ON c.id = s.current_class_id AND c.school_id = s.school_id
+       WHERE s.school_id = ${tenantIdSql(req)}
        ORDER BY s.last_name, s.first_name, s.admission_number`
     );
     return res.json({ students: rows });
@@ -725,8 +859,11 @@ app.post("/api/dashboard/students", async (req, res) => {
   try {
     const { rows } = await pool.query(
       `INSERT INTO students
-        (admission_number, first_name, last_name, current_class_id, guardian_name, guardian_phone, guardian_email, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        (admission_number, first_name, last_name, current_class_id, guardian_name, guardian_phone, guardian_email, status, school_id)
+       SELECT $1, $2, $3, $4, $5, $6, $7, $8, ${tenantIdSql(req)}
+       WHERE $4::BIGINT IS NULL OR EXISTS (
+         SELECT 1 FROM classes WHERE id = $4 AND school_id = ${tenantIdSql(req)}
+       )
        RETURNING *`,
       [
         admissionNumber,
@@ -739,6 +876,7 @@ app.post("/api/dashboard/students", async (req, res) => {
         status,
       ]
     );
+    if (!rows.length) return res.status(404).json({ error: "Class not found" });
     return res.status(201).json({ student: rows[0] });
   } catch (err) {
     return handleProfileWriteError(res, err, "Failed to create student");
@@ -782,12 +920,20 @@ app.patch("/api/dashboard/students", async (req, res) => {
     values.push(value.value);
   }
   if (!updates.length) return res.status(400).json({ error: "At least one student field must be provided" });
+  let classCondition = "";
+  const classUpdate = updates.find((assignment) => assignment.startsWith("current_class_id = "));
+  if (classUpdate) {
+    const classParameter = Number(classUpdate.match(/\$(\d+)$/)[1]);
+    if (values[classParameter - 1] !== null) {
+      classCondition = ` AND EXISTS (SELECT 1 FROM classes WHERE id = $${classParameter} AND school_id = ${tenantIdSql(req)})`;
+    }
+  }
   values.push(id.value);
 
   try {
     const { rows } = await pool.query(
       `UPDATE students SET ${updates.join(", ")}, updated_at = NOW()
-       WHERE id = $${values.length}
+       WHERE id = $${values.length} AND school_id = ${tenantIdSql(req)}${classCondition}
        RETURNING *`,
       values
     );
@@ -806,14 +952,14 @@ app.get("/api/dashboard/students/:id", async (req, res) => {
     const studentResult = await pool.query(
       `SELECT s.*, c.name AS current_class_name, c.level AS current_class_level, c.section AS current_class_section
        FROM students s
-       LEFT JOIN classes c ON c.id = s.current_class_id
-       WHERE s.id = $1`,
+       LEFT JOIN classes c ON c.id = s.current_class_id AND c.school_id = s.school_id
+       WHERE s.id = $1 AND s.school_id = ${tenantIdSql(req)}`,
       [id.value]
     );
     if (!studentResult.rows.length) return res.status(404).json({ error: "Student not found" });
     const [ledgerResult, issuanceResult] = await Promise.all([
-      pool.query("SELECT * FROM ledger_entries WHERE student_id = $1 ORDER BY created_at DESC, id DESC", [id.value]),
-      pool.query("SELECT * FROM store_issuances WHERE student_id = $1 ORDER BY issued_at DESC, id DESC", [id.value]),
+      pool.query(`SELECT * FROM ledger_entries WHERE student_id = $1 AND school_id = ${tenantIdSql(req)} ORDER BY created_at DESC, id DESC`, [id.value]),
+      pool.query(`SELECT * FROM store_issuances WHERE student_id = $1 AND school_id = ${tenantIdSql(req)} ORDER BY issued_at DESC, id DESC`, [id.value]),
     ]);
     return res.json({
       student: studentResult.rows[0],
@@ -828,7 +974,9 @@ app.get("/api/dashboard/students/:id", async (req, res) => {
 app.get("/api/dashboard/staff", async (req, res) => {
   try {
     const { rows } = await pool.query(
-      "SELECT id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at FROM staff ORDER BY last_name, first_name, staff_code"
+      `SELECT id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at
+       FROM staff WHERE school_id = ${tenantIdSql(req)}
+       ORDER BY last_name, first_name, staff_code`
     );
     return res.json({ staff: rows });
   } catch (err) {
@@ -858,8 +1006,8 @@ app.post("/api/dashboard/staff", async (req, res) => {
 
   try {
     const { rows } = await pool.query(
-      `INSERT INTO staff (staff_code, first_name, last_name, role, email, phone, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO staff (staff_code, first_name, last_name, role, email, phone, status, school_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, ${tenantIdSql(req)})
        RETURNING id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at`,
       [staffCode, firstName, lastName, role, email.value, phone.value, status]
     );
@@ -904,7 +1052,7 @@ app.patch("/api/dashboard/staff", async (req, res) => {
   try {
     const { rows } = await pool.query(
       `UPDATE staff SET ${updates.join(", ")}, updated_at = NOW()
-       WHERE id = $${values.length}
+       WHERE id = $${values.length} AND school_id = ${tenantIdSql(req)}
        RETURNING id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at`,
       values
     );
@@ -938,7 +1086,10 @@ function validAcademicScore(value) {
 
 app.get("/api/dashboard/subjects", async (req, res) => {
   try {
-    const { rows } = await pool.query("SELECT id, name, code, created_at FROM subjects ORDER BY name, code");
+    const { rows } = await pool.query(
+      `SELECT id, name, code, created_at FROM subjects
+       WHERE school_id = ${tenantIdSql(req)} ORDER BY name, code`
+    );
     return res.json({ subjects: rows });
   } catch (err) {
     return handleAcademicError(res, err, "Failed to load subjects");
@@ -956,7 +1107,8 @@ app.post("/api/dashboard/subjects", async (req, res) => {
 
   try {
     const { rows } = await pool.query(
-      "INSERT INTO subjects (name, code) VALUES ($1, $2) RETURNING id, name, code, created_at",
+      `INSERT INTO subjects (name, code, school_id)
+       VALUES ($1, $2, ${tenantIdSql(req)}) RETURNING id, name, code, created_at`,
       [name, code]
     );
     return res.status(201).json({ subject: rows[0] });
@@ -968,7 +1120,9 @@ app.post("/api/dashboard/subjects", async (req, res) => {
 app.get("/api/dashboard/sessions", async (req, res) => {
   try {
     const { rows } = await pool.query(
-      "SELECT id, session_name, term, is_current, created_at FROM academic_sessions ORDER BY is_current DESC, created_at DESC"
+      `SELECT id, session_name, term, is_current, created_at FROM academic_sessions
+       WHERE school_id = ${tenantIdSql(req)}
+       ORDER BY is_current DESC, created_at DESC`
     );
     return res.json({ sessions: rows });
   } catch (err) {
@@ -990,8 +1144,8 @@ app.post("/api/dashboard/sessions", async (req, res) => {
 
   try {
     const { rows } = await pool.query(
-      `INSERT INTO academic_sessions (session_name, term, is_current)
-       VALUES ($1, $2, $3)
+      `INSERT INTO academic_sessions (session_name, term, is_current, school_id)
+       VALUES ($1, $2, $3, ${tenantIdSql(req)})
        RETURNING id, session_name, term, is_current, created_at`,
       [sessionName, term, isCurrent]
     );
@@ -1008,9 +1162,10 @@ app.get("/api/dashboard/assessments", async (req, res) => {
               a.session_id, ses.session_name, ses.term, a.created_by_staff_id,
               a.title, a.type, a.max_score, a.created_at
        FROM assessments a
-       JOIN classes c ON c.id = a.class_id
-       JOIN subjects sub ON sub.id = a.subject_id
-       JOIN academic_sessions ses ON ses.id = a.session_id
+       JOIN classes c ON c.id = a.class_id AND c.school_id = a.school_id
+       JOIN subjects sub ON sub.id = a.subject_id AND sub.school_id = a.school_id
+       JOIN academic_sessions ses ON ses.id = a.session_id AND ses.school_id = a.school_id
+       WHERE a.school_id = ${tenantIdSql(req)}
        ORDER BY a.created_at DESC, a.id DESC`
     );
     return res.json({ assessments: rows });
@@ -1042,11 +1197,16 @@ app.post("/api/dashboard/assessments", async (req, res) => {
   try {
     const { rows } = await pool.query(
       `INSERT INTO assessments
-        (class_id, subject_id, session_id, created_by_staff_id, title, type, max_score)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+        (class_id, subject_id, session_id, created_by_staff_id, title, type, max_score, school_id)
+       SELECT $1, $2, $3, $4, $5, $6, $7, ${tenantIdSql(req)}
+       WHERE EXISTS (SELECT 1 FROM classes WHERE id = $1 AND school_id = ${tenantIdSql(req)})
+         AND EXISTS (SELECT 1 FROM subjects WHERE id = $2 AND school_id = ${tenantIdSql(req)})
+         AND EXISTS (SELECT 1 FROM academic_sessions WHERE id = $3 AND school_id = ${tenantIdSql(req)})
+         AND EXISTS (SELECT 1 FROM staff WHERE id = $4 AND school_id = ${tenantIdSql(req)})
        RETURNING *`,
       [classId, subjectId, sessionId, createdByStaffId, title, type, maxScore]
     );
+    if (!rows.length) return res.status(404).json({ error: "One or more assessment references were not found" });
     return res.status(201).json({ assessment: rows[0] });
   } catch (err) {
     return handleAcademicError(res, err, "Failed to create assessment");
@@ -1063,14 +1223,15 @@ app.get("/api/dashboard/scores", async (req, res) => {
     values.push(id);
     conditions.push(`${column} = $${values.length}`);
   }
+  conditions.push(`ss.school_id = ${tenantIdSql(req)}`);
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
   try {
     const { rows } = await pool.query(
       `SELECT ss.*, st.admission_number, st.first_name, st.last_name,
               a.title AS assessment_title, a.type AS assessment_type, a.max_score
        FROM student_scores ss
-       JOIN students st ON st.id = ss.student_id
-       JOIN assessments a ON a.id = ss.assessment_id
+       JOIN students st ON st.id = ss.student_id AND st.school_id = ss.school_id
+       JOIN assessments a ON a.id = ss.assessment_id AND a.school_id = ss.school_id
        ${where}
        ORDER BY ss.created_at DESC, ss.id DESC`,
       values
@@ -1101,8 +1262,8 @@ app.post("/api/dashboard/scores", async (req, res) => {
 
   try {
     const [assessmentResult, studentResult] = await Promise.all([
-      pool.query("SELECT id, class_id, max_score FROM assessments WHERE id = $1", [assessmentId]),
-      pool.query("SELECT id, current_class_id FROM students WHERE id = $1", [studentId]),
+      pool.query(`SELECT id, class_id, max_score FROM assessments WHERE id = $1 AND school_id = ${tenantIdSql(req)}`, [assessmentId]),
+      pool.query(`SELECT id, current_class_id FROM students WHERE id = $1 AND school_id = ${tenantIdSql(req)}`, [studentId]),
     ]);
     if (!assessmentResult.rows.length) return res.status(404).json({ error: "Assessment not found" });
     if (!studentResult.rows.length) return res.status(404).json({ error: "Student not found" });
@@ -1116,8 +1277,9 @@ app.post("/api/dashboard/scores", async (req, res) => {
     }
 
     const { rows } = await pool.query(
-      `INSERT INTO student_scores (assessment_id, student_id, score, remark, recorded_by_staff_id)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO student_scores (assessment_id, student_id, score, remark, recorded_by_staff_id, school_id)
+       SELECT $1, $2, $3, $4, $5, ${tenantIdSql(req)}
+       WHERE EXISTS (SELECT 1 FROM staff WHERE id = $5 AND school_id = ${tenantIdSql(req)})
        ON CONFLICT (assessment_id, student_id)
        DO UPDATE SET score = EXCLUDED.score,
                      remark = EXCLUDED.remark,
@@ -1126,6 +1288,7 @@ app.post("/api/dashboard/scores", async (req, res) => {
        RETURNING *`,
       [assessmentId, studentId, score, remark.value, recordedByStaffId]
     );
+    if (!rows.length) return res.status(404).json({ error: "Recording staff member not found" });
     return res.status(200).json({ score: rows[0] });
   } catch (err) {
     return handleAcademicError(res, err, "Failed to record score");
@@ -1143,7 +1306,8 @@ app.get("/api/dashboard/students/:id/results", async (req, res) => {
 
   try {
     const studentResult = await pool.query(
-      "SELECT id, admission_number, first_name, last_name, current_class_id FROM students WHERE id = $1",
+      `SELECT id, admission_number, first_name, last_name, current_class_id
+       FROM students WHERE id = $1 AND school_id = ${tenantIdSql(req)}`,
       [studentId]
     );
     if (!studentResult.rows.length) return res.status(404).json({ error: "Student not found" });
@@ -1156,10 +1320,10 @@ app.get("/api/dashboard/students/:id/results", async (req, res) => {
               sub.id AS subject_id, sub.name AS subject_name, sub.code AS subject_code,
               ses.id AS session_id, ses.session_name, ses.term
        FROM student_scores ss
-       JOIN assessments a ON a.id = ss.assessment_id
-       JOIN subjects sub ON sub.id = a.subject_id
-       JOIN academic_sessions ses ON ses.id = a.session_id
-       WHERE ss.student_id = $1${sessionCondition}
+       JOIN assessments a ON a.id = ss.assessment_id AND a.school_id = ss.school_id
+       JOIN subjects sub ON sub.id = a.subject_id AND sub.school_id = a.school_id
+       JOIN academic_sessions ses ON ses.id = a.session_id AND ses.school_id = a.school_id
+       WHERE ss.student_id = $1 AND ss.school_id = ${tenantIdSql(req)}${sessionCondition}
        ORDER BY ses.created_at DESC, sub.name, a.created_at, a.id`,
       values
     );
@@ -1195,9 +1359,10 @@ app.get("/api/dashboard/questions", async (req, res) => {
     const { rows } = await pool.query(
       `SELECT q.*, c.name AS class_name, sub.name AS subject_name, ses.session_name, ses.term
        FROM question_bank q
-       JOIN classes c ON c.id = q.class_id
-       JOIN subjects sub ON sub.id = q.subject_id
-       JOIN academic_sessions ses ON ses.id = q.session_id
+       JOIN classes c ON c.id = q.class_id AND c.school_id = q.school_id
+       JOIN subjects sub ON sub.id = q.subject_id AND sub.school_id = q.school_id
+       JOIN academic_sessions ses ON ses.id = q.session_id AND ses.school_id = q.school_id
+       WHERE q.school_id = ${tenantIdSql(req)}
        ORDER BY q.created_at DESC, q.id DESC`
     );
     return res.json({ questions: rows });
@@ -1234,11 +1399,16 @@ app.post("/api/dashboard/questions", async (req, res) => {
   try {
     const { rows } = await pool.query(
       `INSERT INTO question_bank
-        (class_id, subject_id, session_id, assessment_type, question_text, options_json, correct_answer, created_by_staff_id)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+        (class_id, subject_id, session_id, assessment_type, question_text, options_json, correct_answer, created_by_staff_id, school_id)
+       SELECT $1, $2, $3, $4, $5, $6::jsonb, $7, $8, ${tenantIdSql(req)}
+       WHERE EXISTS (SELECT 1 FROM classes WHERE id = $1 AND school_id = ${tenantIdSql(req)})
+         AND EXISTS (SELECT 1 FROM subjects WHERE id = $2 AND school_id = ${tenantIdSql(req)})
+         AND EXISTS (SELECT 1 FROM academic_sessions WHERE id = $3 AND school_id = ${tenantIdSql(req)})
+         AND EXISTS (SELECT 1 FROM staff WHERE id = $8 AND school_id = ${tenantIdSql(req)})
        RETURNING *`,
       [classId, subjectId, sessionId, assessmentType, questionText, JSON.stringify(options), correctAnswer, createdByStaffId]
     );
+    if (!rows.length) return res.status(404).json({ error: "One or more question references were not found" });
     return res.status(201).json({ question: rows[0] });
   } catch (err) {
     return handleAcademicError(res, err, "Failed to create question");
@@ -1364,21 +1534,21 @@ app.get("/api/dashboard/overview", async (req, res) => {
   if (format !== "json" && format !== "csv") return res.status(400).json({ error: "format must be json or csv" });
 
   const ticketValues = [];
-  const ticketConditions = [];
+  const ticketConditions = [`t.school_id = ${tenantIdSql(req)}`];
   const ledgerValues = [];
-  const ledgerConditions = [];
+  const ledgerConditions = [`le.school_id = ${tenantIdSql(req)}`];
   const issuanceValues = [];
-  const issuanceConditions = [];
+  const issuanceConditions = [`si.school_id = ${tenantIdSql(req)}`];
   const storeItemValues = [];
-  const storeItemConditions = [];
+  const storeItemConditions = [`le.school_id = ${tenantIdSql(req)}`];
   const receiptValues = [];
-  const receiptConditions = [];
+  const receiptConditions = [`rd.school_id = ${tenantIdSql(req)}`];
   const subjectValues = [];
-  const subjectConditions = [];
+  const subjectConditions = [`school_id = ${tenantIdSql(req)}`];
   const assessmentValues = [];
-  const assessmentConditions = [];
+  const assessmentConditions = [`a.school_id = ${tenantIdSql(req)}`];
   const scoreValues = [];
-  const scoreConditions = [];
+  const scoreConditions = [`ss.school_id = ${tenantIdSql(req)}`];
   appendReportDateFilters("t.created_at", filters, ticketValues, ticketConditions);
   appendReportDateFilters("le.created_at", filters, ledgerValues, ledgerConditions);
   appendReportDateFilters("si.issued_at", filters, issuanceValues, issuanceConditions);
@@ -1412,21 +1582,23 @@ app.get("/api/dashboard/overview", async (req, res) => {
       pool.query(
         `SELECT COUNT(*)::bigint AS total,
                 COUNT(*) FILTER (WHERE status = 'active')::bigint AS active
-         FROM students`
+         FROM students
+         WHERE school_id = ${tenantIdSql(req)}`
       ),
       pool.query(
         `SELECT c.id AS class_id, c.name, c.level, c.section,
                 COUNT(s.id)::bigint AS total,
                 COUNT(s.id) FILTER (WHERE s.status = 'active')::bigint AS active
          FROM classes c
-         LEFT JOIN students s ON s.current_class_id = c.id
+         LEFT JOIN students s ON s.current_class_id = c.id AND s.school_id = c.school_id
+         WHERE c.school_id = ${tenantIdSql(req)}
          GROUP BY c.id, c.name, c.level, c.section
          UNION ALL
          SELECT NULL::bigint AS class_id, 'Unassigned'::text AS name, NULL::text AS level, NULL::text AS section,
                 COUNT(*)::bigint AS total,
                 COUNT(*) FILTER (WHERE status = 'active')::bigint AS active
          FROM students
-         WHERE current_class_id IS NULL
+         WHERE school_id = ${tenantIdSql(req)} AND current_class_id IS NULL
          HAVING COUNT(*) > 0
          ORDER BY level NULLS LAST, name, section NULLS FIRST`
       ),
@@ -1434,6 +1606,7 @@ app.get("/api/dashboard/overview", async (req, res) => {
         `SELECT role, COUNT(*)::bigint AS total,
                 COUNT(*) FILTER (WHERE status = 'active')::bigint AS active
          FROM staff
+         WHERE school_id = ${tenantIdSql(req)}
          GROUP BY role
          ORDER BY role`
       ),
@@ -1464,7 +1637,7 @@ app.get("/api/dashboard/overview", async (req, res) => {
         `WITH ledger_items AS (
            SELECT le.id, le.quantity, COALESCE(SUM(si.issued_quantity), 0) AS issued_quantity
            FROM ledger_entries le
-           LEFT JOIN store_issuances si ON si.ledger_entry_id = le.id
+           LEFT JOIN store_issuances si ON si.ledger_entry_id = le.id AND si.school_id = le.school_id
            ${whereClause(storeItemConditions)}
            GROUP BY le.id, le.quantity
          )
@@ -1515,7 +1688,7 @@ app.get("/api/dashboard/overview", async (req, res) => {
                 COALESCE(SUM(ss.score), 0)::text AS total_score,
                 COALESCE(SUM(a.max_score), 0)::text AS total_possible_score
          FROM student_scores ss
-         JOIN assessments a ON a.id = ss.assessment_id
+         JOIN assessments a ON a.id = ss.assessment_id AND a.school_id = ss.school_id
          ${whereClause(scoreConditions)}`,
         scoreValues
       ),
@@ -1647,32 +1820,35 @@ app.get("/api/dashboard/reconciliation", async (req, res) => {
       pool.query(
         `SELECT t.id AS ticket_id, t.payment_reference, t.status, t.created_at
          FROM payment_tickets t
-         WHERE NOT EXISTS (
-           SELECT 1 FROM receipt_dispatches rd WHERE rd.ticket_id = t.id
+        WHERE t.school_id = ${tenantIdSql(req)} AND NOT EXISTS (
+          SELECT 1 FROM receipt_dispatches rd
+          WHERE rd.ticket_id = t.id AND rd.school_id = t.school_id
          )
          ORDER BY t.created_at DESC, t.id DESC`
       ),
       pool.query(
         `SELECT id, payment_reference, receipt_reference, student_id, recorded_by_staff_id, created_at
          FROM ledger_entries
-         WHERE student_id IS NULL OR recorded_by_staff_id IS NULL
+        WHERE school_id = ${tenantIdSql(req)}
+          AND (student_id IS NULL OR recorded_by_staff_id IS NULL)
          ORDER BY created_at DESC, id DESC`
       ),
       pool.query(
         `SELECT id, ledger_entry_id, item_name, student_id, recorded_by_staff_id, issued_at
          FROM store_issuances
-         WHERE student_id IS NULL OR recorded_by_staff_id IS NULL
+        WHERE school_id = ${tenantIdSql(req)}
+          AND (student_id IS NULL OR recorded_by_staff_id IS NULL)
          ORDER BY issued_at DESC, id DESC`
       ),
       pool.query(
         `SELECT st.id AS student_id, st.admission_number, st.first_name, st.last_name,
                 a.id AS assessment_id, a.title AS assessment_title, ses.session_name, ses.term
          FROM assessments a
-         JOIN academic_sessions ses ON ses.id = a.session_id AND ses.is_current = TRUE
-         JOIN students st ON st.current_class_id = a.class_id AND st.status = 'active'
-         WHERE NOT EXISTS (
+         JOIN academic_sessions ses ON ses.id = a.session_id AND ses.school_id = a.school_id AND ses.is_current = TRUE
+         JOIN students st ON st.current_class_id = a.class_id AND st.school_id = a.school_id AND st.status = 'active'
+         WHERE a.school_id = ${tenantIdSql(req)} AND NOT EXISTS (
            SELECT 1 FROM student_scores ss
-           WHERE ss.assessment_id = a.id AND ss.student_id = st.id
+           WHERE ss.assessment_id = a.id AND ss.student_id = st.id AND ss.school_id = a.school_id
          )
          ORDER BY ses.session_name, ses.term, a.title, st.last_name, st.first_name`
       ),
@@ -1707,7 +1883,7 @@ app.get("/api/dashboard/events", (req, res) => {
   });
   res.flushHeaders?.();
   res.write(`data: ${JSON.stringify({ refreshedAt: new Date().toISOString() })}\n\n`);
-  dashboardClients.add(res);
+  dashboardClients.set(res, req.schoolId);
   req.on("close", () => dashboardClients.delete(res));
 });
 
@@ -1717,6 +1893,7 @@ app.get("/api/dashboard/deliveries", async (req, res) => {
     const { rows } = await pool.query(
       `SELECT id, received_at, event_type, payment_reference, outcome, http_status, detail
        FROM webhook_delivery_log
+       WHERE school_id = ${tenantIdSql(req)}
        ORDER BY received_at DESC
        LIMIT 100`
     );
@@ -1730,6 +1907,7 @@ async function ensureWebhookDeliveryLog() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS webhook_delivery_log (
       id BIGSERIAL PRIMARY KEY,
+      school_id BIGINT NOT NULL REFERENCES schools(id),
       received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       event_type TEXT,
       payment_reference TEXT,
@@ -1738,12 +1916,13 @@ async function ensureWebhookDeliveryLog() {
       detail TEXT
     )
   `);
-  await pool.query("CREATE INDEX IF NOT EXISTS idx_webhook_delivery_received_at ON webhook_delivery_log (received_at DESC)");
+  await pool.query("CREATE INDEX IF NOT EXISTS idx_webhook_delivery_log_school_received ON webhook_delivery_log (school_id, received_at DESC)");
 }
 
 async function ensureReceiptDetailsTable() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS receipt_details (
+      school_id BIGINT NOT NULL REFERENCES schools(id),
       payment_reference TEXT PRIMARY KEY,
       payment_date TEXT,
       student_name TEXT,
@@ -1759,14 +1938,15 @@ async function ensureReceiptDetailsTable() {
         REFERENCES payment_tickets(payment_reference)
     )
   `);
-  await pool.query("CREATE INDEX IF NOT EXISTS idx_receipt_details_issued_at ON receipt_details (issued_at DESC)");
+  await pool.query("CREATE INDEX IF NOT EXISTS idx_receipt_details_school_issued ON receipt_details (school_id, issued_at DESC)");
 }
 
 async function requireTicket(req, res, next) {
   const reference = String(req.params.reference || "");
   if (!reference) return res.status(400).json({ error: "Missing payment reference" });
   const result = await pool.query(
-    "SELECT payment_reference FROM payment_tickets WHERE payment_reference = $1 LIMIT 1",
+    `SELECT payment_reference FROM payment_tickets
+     WHERE payment_reference = $1 AND school_id = ${tenantIdSql(req)} LIMIT 1`,
     [reference]
   );
   if (result.rows.length === 0) {
@@ -1776,6 +1956,7 @@ async function requireTicket(req, res, next) {
 }
 
 // Dashboard receipt mutations use the same admin credential as the read-only dashboard APIs.
+app.use("/api/tickets", resolveSchoolTenant);
 app.post("/api/tickets/:reference/details", requireAdminKey, async (req, res) => {
   try {
     await requireTicket(req, res, async (reference) => {
@@ -1783,8 +1964,8 @@ app.post("/api/tickets/:reference/details", requireAdminKey, async (req, res) =>
       const items = Array.isArray(details.itemsList) ? details.itemsList : [];
       await pool.query(
         `INSERT INTO receipt_details
-          (payment_reference, payment_date, student_name, parent_name, student_class, issued_by, notes, items_json, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, NOW())
+          (payment_reference, payment_date, student_name, parent_name, student_class, issued_by, notes, items_json, updated_at, school_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, NOW(), ${tenantIdSql(req)})
          ON CONFLICT (payment_reference)
          DO UPDATE SET
           payment_date = EXCLUDED.payment_date,
@@ -1818,8 +1999,8 @@ app.post("/api/tickets/:reference/issue", requireAdminKey, async (req, res) => {
   try {
     await requireTicket(req, res, async (reference) => {
       await pool.query(
-        `INSERT INTO receipt_details (payment_reference, issued_at, updated_at)
-         VALUES ($1, NOW(), NOW())
+        `INSERT INTO receipt_details (payment_reference, issued_at, updated_at, school_id)
+         VALUES ($1, NOW(), NOW(), ${tenantIdSql(req)})
          ON CONFLICT (payment_reference)
          DO UPDATE SET issued_at = COALESCE(receipt_details.issued_at, NOW()), updated_at = NOW()`,
         [reference]
@@ -1842,7 +2023,7 @@ app.post("/api/dashboard/tickets/:id/resend-receipt", async (req, res) => {
     const result = await pool.query(
       `SELECT id, payment_reference, amount_paid, currency, payer_name, payer_email, raw_payload, created_at
        FROM payment_tickets
-       WHERE id = $1`,
+       WHERE id = $1 AND school_id = ${tenantIdSql(req)}`,
       [ticketId]
     );
     if (result.rows.length === 0) {
@@ -1858,7 +2039,7 @@ app.post("/api/dashboard/tickets/:id/resend-receipt", async (req, res) => {
 });
 
 // Protected admin endpoint to inspect recent tickets
-app.get("/admin/tickets", requireAdminKey, async (req, res) => {
+app.get("/admin/tickets", requirePlatformAdminKey, async (req, res) => {
   try {
     const { table } = await resolveTicketTable();
     const rows = await pool.query(`SELECT * FROM "${table}" ORDER BY 1 DESC LIMIT 50`);
@@ -1869,7 +2050,7 @@ app.get("/admin/tickets", requireAdminKey, async (req, res) => {
   }
 });
 // Protected: the last 20 raw webhook requests that reached this server (verified or not).
-app.get("/admin/webhook-capture", requireAdminKey, async (req, res) => {
+app.get("/admin/webhook-capture", requirePlatformAdminKey, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT id, received_at, method, path, ip, header_names, headers_seen, body_bytes, body_preview,
@@ -1897,7 +2078,8 @@ app.get("/api/dashboard/tickets", async (req, res) => {
               r.issued_at,
               COALESCE(receipt.receipt_dispatches, '[]'::jsonb) AS receipt_dispatches
        FROM payment_tickets t
-       LEFT JOIN receipt_details r ON r.payment_reference = t.payment_reference
+       LEFT JOIN receipt_details r
+         ON r.payment_reference = t.payment_reference AND r.school_id = t.school_id
        LEFT JOIN LATERAL (
          SELECT jsonb_agg(
            jsonb_build_object(
@@ -1913,10 +2095,11 @@ app.get("/api/dashboard/tickets", async (req, res) => {
            SELECT DISTINCT ON (channel)
              id, channel, status, sent_at, created_at
            FROM receipt_dispatches
-           WHERE ticket_id = t.id
+           WHERE ticket_id = t.id AND school_id = t.school_id
            ORDER BY channel, created_at DESC, id DESC
          ) latest
        ) receipt ON TRUE
+       WHERE t.school_id = ${tenantIdSql(req)}
        ORDER BY t.created_at DESC
        LIMIT 100`
     );

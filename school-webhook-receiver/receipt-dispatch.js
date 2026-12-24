@@ -153,15 +153,15 @@ async function sendWhatsApp(ticket, recipient, config) {
   return result.messages && result.messages[0] ? result.messages[0].id || null : null;
 }
 
-async function updateDispatch(pool, id, { status, providerMessageId = null, errorMessage = null }) {
+async function updateDispatch(pool, id, { schoolId, status, providerMessageId = null, errorMessage = null }) {
   await pool.query(
     `UPDATE receipt_dispatches
      SET status = $2,
          provider_message_id = $3,
          error_message = $4,
          sent_at = CASE WHEN $2 = 'sent' THEN NOW() ELSE NULL END
-     WHERE id = $1`,
-    [id, status, providerMessageId, errorMessage]
+     WHERE id = $1 AND school_id = $5`,
+    [id, status, providerMessageId, errorMessage, schoolId]
   );
 }
 
@@ -169,17 +169,17 @@ async function dispatchReceiptsForTicket({ pool, ticket }) {
   const dispatches = [];
   for (const { channel, recipient } of getRecipientAddresses(ticket)) {
     const inserted = await pool.query(
-      `INSERT INTO receipt_dispatches (ticket_id, payment_reference, channel, recipient)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO receipt_dispatches (school_id, ticket_id, payment_reference, channel, recipient)
+       VALUES ($1, $2, $3, $4, $5)
        RETURNING id`,
-      [ticket.id, ticket.payment_reference, channel, recipient]
+      [ticket.school_id, ticket.id, ticket.payment_reference, channel, recipient]
     );
     const id = inserted.rows[0].id;
     const config = getProviderConfig(channel);
 
     if (!config.configured) {
       const errorMessage = `Dry run: missing ${config.missing.join(", ")}`;
-      await updateDispatch(pool, id, { status: "pending", errorMessage });
+      await updateDispatch(pool, id, { schoolId: ticket.school_id, status: "pending", errorMessage });
       dispatches.push({ id, channel, recipient, status: "pending", error_message: errorMessage });
       continue;
     }
@@ -188,11 +188,11 @@ async function dispatchReceiptsForTicket({ pool, ticket }) {
       const providerMessageId = channel === "email"
         ? await sendEmail(ticket, recipient, config)
         : await sendWhatsApp(ticket, recipient, config);
-      await updateDispatch(pool, id, { status: "sent", providerMessageId });
+      await updateDispatch(pool, id, { schoolId: ticket.school_id, status: "sent", providerMessageId });
       dispatches.push({ id, channel, recipient, status: "sent", provider_message_id: providerMessageId });
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message.slice(0, 500) : "Provider request failed";
-      await updateDispatch(pool, id, { status: "failed", errorMessage });
+      await updateDispatch(pool, id, { schoolId: ticket.school_id, status: "failed", errorMessage });
       dispatches.push({ id, channel, recipient, status: "failed", error_message: errorMessage });
     }
   }
