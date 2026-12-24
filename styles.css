@@ -64,6 +64,36 @@ button.secondary {
   border-color: var(--gold);
 }
 
+.dashboard-tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.dashboard-tab.active { background: var(--gold); color: #111; }
+.dashboard-view { display: grid; gap: 1.25rem; }
+.hidden { display: none !important; }
+.profile-head { gap: 0.75rem; flex-wrap: wrap; }
+.profile-head input { max-width: 320px; }
+.profile-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  align-items: end;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+.profile-form h3 { grid-column: 1 / -1; margin: 0; color: var(--gold); font-size: 0.95rem; }
+.profile-form label { display: grid; gap: 0.35rem; color: var(--muted); font-size: 0.85rem; }
+.profile-form input, .profile-form select {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.55rem 0.75rem;
+  background: #0c0d10;
+  color: var(--text);
+  font: inherit;
+}
+.profile-form button { min-height: 2.4rem; }
+.profile-message { min-height: 1.2em; margin: 0.25rem 0 0.75rem; color: var(--muted); font-size: 0.85rem; }
+.class-editor summary { color: var(--gold); cursor: pointer; font-weight: 600; }
+.class-editor[open] summary { margin-bottom: 1rem; }
+
 .container { max-width: 1180px; margin: 1.5rem auto; padding: 0 1.25rem; display: grid; gap: 1.25rem; }
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
 .card, .panel {

@@ -23,49 +23,130 @@
   </header>
 
   <main class="container no-print">
-    <section class="kpis">
-      <article class="card">
-        <span>Total Confirmed Payments</span>
-        <strong id="totalAmount">₦0.00</strong>
-      </article>
-      <article class="card">
-        <span>Tickets Logged</span>
-        <strong id="ticketCount">0</strong>
-      </article>
-      <article class="card">
-        <span>Pending Store Issuance</span>
-        <strong id="pendingIssuance">0</strong>
-      </article>
+    <nav class="dashboard-tabs" role="tablist" aria-label="Dashboard sections">
+      <button type="button" class="dashboard-tab active" role="tab" aria-selected="true" data-view="paymentsView">Payments</button>
+      <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="studentsView">Students</button>
+      <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="staffView">Staff</button>
+    </nav>
+
+    <div id="paymentsView" class="dashboard-view">
+      <section class="kpis">
+        <article class="card">
+          <span>Total Confirmed Payments</span>
+          <strong id="totalAmount">₦0.00</strong>
+        </article>
+        <article class="card">
+          <span>Tickets Logged</span>
+          <strong id="ticketCount">0</strong>
+        </article>
+        <article class="card">
+          <span>Pending Store Issuance</span>
+          <strong id="pendingIssuance">0</strong>
+        </article>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Payment Tickets (Read-Only / DB Locked)</h2>
+          <div>
+            <span id="deliveryStatus" class="badge">Webhook: Checking...</span>
+            <span class="badge">UPDATE &amp; DELETE Disabled</span>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Ref</th>
+                <th>Payer</th>
+                <th>Amount</th>
+                <th>Payment Status</th>
+                <th>Store Issuance</th>
+                <th>Digital Receipt</th>
+                <th>Logged At</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="ticketsBody">
+              <tr><td colspan="8" class="muted">Loading tickets...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p id="receiptActionMessage" class="receipt-action-message" aria-live="polite"></p>
+      </section>
+    </div>
+
+    <section id="studentsView" class="dashboard-view hidden" role="tabpanel">
+      <section class="panel">
+        <div class="panel-head profile-head">
+          <h2>Student Profiles</h2>
+          <input id="studentSearch" type="search" placeholder="Search students..." aria-label="Search students" />
+        </div>
+        <form id="studentForm" class="profile-form">
+          <h3>Add Student</h3>
+          <label>Admission number<input name="admission_number" required /></label>
+          <label>First name<input name="first_name" required /></label>
+          <label>Last name<input name="last_name" required /></label>
+          <label>Class<select id="studentClassSelect" name="current_class_id"><option value="">No class selected</option></select></label>
+          <label>Guardian name<input name="guardian_name" /></label>
+          <label>Guardian phone<input name="guardian_phone" type="tel" /></label>
+          <label>Guardian email<input name="guardian_email" type="email" /></label>
+          <button type="submit">Add Student</button>
+        </form>
+        <p id="studentMessage" class="profile-message" aria-live="polite"></p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Admission #</th><th>Student</th><th>Class</th><th>Guardian</th><th>Status</th><th>Details</th></tr></thead>
+            <tbody id="studentsBody"><tr><td colspan="6" class="muted">Load student profiles to view records.</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+      <details class="panel class-editor">
+        <summary>Add Class</summary>
+        <form id="classForm" class="profile-form">
+          <label>Class name<input name="name" required /></label>
+          <label>Level<input name="level" required /></label>
+          <label>Section<input name="section" /></label>
+          <button type="submit">Add Class</button>
+        </form>
+        <p id="classMessage" class="profile-message" aria-live="polite"></p>
+      </details>
+      <section id="studentHistory" class="panel hidden" aria-live="polite"></section>
     </section>
 
-    <section class="panel">
-      <div class="panel-head">
-        <h2>Payment Tickets (Read-Only / DB Locked)</h2>
-        <div>
-          <span id="deliveryStatus" class="badge">Webhook: Checking...</span>
-          <span class="badge">UPDATE &amp; DELETE Disabled</span>
+    <section id="staffView" class="dashboard-view hidden" role="tabpanel">
+      <section class="panel">
+        <div class="panel-head profile-head">
+          <h2>Staff Profiles</h2>
+          <input id="staffSearch" type="search" placeholder="Search staff..." aria-label="Search staff" />
         </div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Ref</th>
-              <th>Payer</th>
-              <th>Amount</th>
-              <th>Payment Status</th>
-              <th>Store Issuance</th>
-              <th>Digital Receipt</th>
-              <th>Logged At</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody id="ticketsBody">
-            <tr><td colspan="8" class="muted">Loading tickets...</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p id="receiptActionMessage" class="receipt-action-message" aria-live="polite"></p>
+        <form id="staffForm" class="profile-form">
+          <h3>Add Staff</h3>
+          <label>Staff code<input name="staff_code" required /></label>
+          <label>First name<input name="first_name" required /></label>
+          <label>Last name<input name="last_name" required /></label>
+          <label>Role
+            <select name="role" required>
+              <option value="">Select role</option>
+              <option value="owner">Owner</option>
+              <option value="admin">Admin</option>
+              <option value="bursar">Bursar</option>
+              <option value="storekeeper">Storekeeper</option>
+              <option value="teacher">Teacher</option>
+            </select>
+          </label>
+          <label>Email<input name="email" type="email" /></label>
+          <label>Phone<input name="phone" type="tel" /></label>
+          <button type="submit">Add Staff</button>
+        </form>
+        <p id="staffMessage" class="profile-message" aria-live="polite"></p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Staff code</th><th>Name</th><th>Role</th><th>Contact</th><th>Status</th></tr></thead>
+            <tbody id="staffBody"><tr><td colspan="5" class="muted">Load staff profiles to view records.</td></tr></tbody>
+          </table>
+        </div>
+      </section>
     </section>
   </main>
 

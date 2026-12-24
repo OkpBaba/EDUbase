@@ -378,6 +378,228 @@ async function loadTickets() {
   }
 }
 
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[char]);
+}
+
+async function profileFetch(url, options = {}) {
+  const response = await adminFetch(url, options);
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+  return result;
+}
+
+async function loadClasses() {
+  const message = document.getElementById("classMessage");
+  try {
+    const data = await profileFetch("/api/dashboard/classes");
+    const select = document.getElementById("studentClassSelect");
+    const selected = select.value;
+    select.replaceChildren(new Option("No class selected", ""));
+    for (const item of data.classes || []) {
+      const label = `${item.level} ${item.name}${item.section ? ` ${item.section}` : ""}`;
+      select.add(new Option(label, String(item.id)));
+    }
+    if ([...select.options].some((option) => option.value === selected)) select.value = selected;
+    if (message) message.textContent = "";
+    return data.classes || [];
+  } catch (err) {
+    if (message) message.textContent = `Could not load classes: ${err.message}`;
+    return [];
+  }
+}
+
+function renderStudents(students) {
+  const query = document.getElementById("studentSearch").value.trim().toLowerCase();
+  const filtered = students.filter((student) =>
+    `${student.admission_number} ${student.first_name} ${student.last_name} ${student.guardian_name || ""}`
+      .toLowerCase()
+      .includes(query)
+  );
+  const tbody = document.getElementById("studentsBody");
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="muted">No matching students.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = filtered.map((student) => {
+    const id = /^\d+$/.test(String(student.id)) ? String(student.id) : "";
+    const className = [student.current_class_level, student.current_class_name, student.current_class_section]
+      .filter(Boolean)
+      .join(" ");
+    return `<tr>
+      <td>${escapeHtml(student.admission_number)}</td>
+      <td>${escapeHtml(`${student.first_name} ${student.last_name}`)}</td>
+      <td>${escapeHtml(className || "—")}</td>
+      <td>${escapeHtml(student.guardian_name || student.guardian_phone || student.guardian_email || "—")}</td>
+      <td>${escapeHtml(student.status)}</td>
+      <td><button class="secondary small" data-student-details="${id}" ${id ? "" : "disabled"}>View</button></td>
+    </tr>`;
+  }).join("");
+  tbody.querySelectorAll("button[data-student-details]").forEach((button) => {
+    button.addEventListener("click", () => loadStudentDetails(button.dataset.studentDetails));
+  });
+}
+
+async function loadStudents() {
+  const message = document.getElementById("studentMessage");
+  try {
+    const data = await profileFetch("/api/dashboard/students");
+    renderStudents(data.students || []);
+    message.textContent = "";
+  } catch (err) {
+    message.textContent = `Could not load students: ${err.message}`;
+  }
+}
+
+async function loadStudentDetails(id) {
+  const section = document.getElementById("studentHistory");
+  try {
+    const data = await profileFetch(`/api/dashboard/students/${encodeURIComponent(id)}`);
+    const student = data.student;
+    const ledgerRows = (data.ledger_entries || []).map((entry) => `
+      <tr>
+        <td>${escapeHtml(entry.payment_reference)}</td>
+        <td>${escapeHtml(entry.student_class)}</td>
+        <td>${escapeHtml(entry.item_name)}</td>
+        <td>${escapeHtml(entry.quantity)}</td>
+        <td>${escapeHtml(formatMoney(entry.amount, entry.currency))}</td>
+      </tr>`).join("");
+    const issuanceRows = (data.store_issuances || []).map((entry) => `
+      <tr>
+        <td>${escapeHtml(entry.item_name)}</td>
+        <td>${escapeHtml(entry.issued_quantity)}</td>
+        <td>${escapeHtml(entry.issued_by || "—")}</td>
+        <td>${escapeHtml(entry.issued_at ? new Date(entry.issued_at).toLocaleString() : "—")}</td>
+      </tr>`).join("");
+    section.innerHTML = `
+      <h2>${escapeHtml(student.first_name)} ${escapeHtml(student.last_name)} — Linked Records</h2>
+      <h3>Ledger entries</h3>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Payment ref</th><th>Class</th><th>Item</th><th>Qty</th><th>Amount</th></tr></thead>
+        <tbody>${ledgerRows || `<tr><td colspan="5" class="muted">No linked ledger entries.</td></tr>`}</tbody>
+      </table></div>
+      <h3>Store issuances</h3>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Item</th><th>Issued qty</th><th>Issued by</th><th>Issued at</th></tr></thead>
+        <tbody>${issuanceRows || `<tr><td colspan="4" class="muted">No linked store issuances.</td></tr>`}</tbody>
+      </table></div>`;
+    section.classList.remove("hidden");
+  } catch (err) {
+    section.textContent = `Could not load student details: ${err.message}`;
+    section.classList.remove("hidden");
+  }
+}
+
+async function loadStaff() {
+  const message = document.getElementById("staffMessage");
+  try {
+    const data = await profileFetch("/api/dashboard/staff");
+    const query = document.getElementById("staffSearch").value.trim().toLowerCase();
+    const filtered = (data.staff || []).filter((person) =>
+      `${person.staff_code} ${person.first_name} ${person.last_name} ${person.role} ${person.email || ""} ${person.phone || ""}`
+        .toLowerCase()
+        .includes(query)
+    );
+    const tbody = document.getElementById("staffBody");
+    tbody.innerHTML = filtered.length
+      ? filtered.map((person) => `<tr>
+          <td>${escapeHtml(person.staff_code)}</td>
+          <td>${escapeHtml(`${person.first_name} ${person.last_name}`)}</td>
+          <td>${escapeHtml(person.role)}</td>
+          <td>${escapeHtml(person.email || person.phone || "—")}</td>
+          <td>${escapeHtml(person.status)}</td>
+        </tr>`).join("")
+      : `<tr><td colspan="5" class="muted">No matching staff profiles.</td></tr>`;
+    message.textContent = "";
+  } catch (err) {
+    message.textContent = `Could not load staff: ${err.message}`;
+  }
+}
+
+document.querySelectorAll(".dashboard-tab").forEach((button) => {
+  button.addEventListener("click", async () => {
+    document.querySelectorAll(".dashboard-tab").forEach((tab) => {
+      const selected = tab === button;
+      tab.classList.toggle("active", selected);
+      tab.setAttribute("aria-selected", String(selected));
+    });
+    document.querySelectorAll(".dashboard-view").forEach((view) => {
+      view.classList.toggle("hidden", view.id !== button.dataset.view);
+    });
+    if (button.dataset.view === "studentsView") {
+      await Promise.all([loadClasses(), loadStudents()]);
+    } else if (button.dataset.view === "staffView") {
+      await loadStaff();
+    }
+  });
+});
+
+document.getElementById("studentForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const message = document.getElementById("studentMessage");
+  const body = Object.fromEntries(new FormData(form).entries());
+  body.current_class_id = body.current_class_id || null;
+  try {
+    await profileFetch("/api/dashboard/students", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    form.reset();
+    message.textContent = "Student profile added.";
+    await loadStudents();
+  } catch (err) {
+    message.textContent = `Could not add student: ${err.message}`;
+  }
+});
+
+document.getElementById("classForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const message = document.getElementById("classMessage");
+  const body = Object.fromEntries(new FormData(form).entries());
+  try {
+    await profileFetch("/api/dashboard/classes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    form.reset();
+    message.textContent = "Class added.";
+    await Promise.all([loadClasses(), loadStudents()]);
+  } catch (err) {
+    message.textContent = `Could not add class: ${err.message}`;
+  }
+});
+
+document.getElementById("staffForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const message = document.getElementById("staffMessage");
+  const body = Object.fromEntries(new FormData(form).entries());
+  try {
+    await profileFetch("/api/dashboard/staff", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    form.reset();
+    message.textContent = "Staff profile added.";
+    await loadStaff();
+  } catch (err) {
+    message.textContent = `Could not add staff: ${err.message}`;
+  }
+});
+
+document.getElementById("studentSearch").addEventListener("input", loadStudents);
+document.getElementById("staffSearch").addEventListener("input", loadStaff);
 document.getElementById("refreshBtn").addEventListener("click", loadTickets);
 document.getElementById("searchInput").addEventListener("input", render);
 document.getElementById("closeModalBtn").addEventListener("click", closeReceiptModal);

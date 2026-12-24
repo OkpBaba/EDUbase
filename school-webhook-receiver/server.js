@@ -606,6 +606,315 @@ app.use(express.json());
 // Protect every dashboard endpoint, including routes registered below this middleware.
 app.use("/api/dashboard", requireAdminKey);
 
+const STAFF_ROLES = new Set(["owner", "admin", "bursar", "storekeeper", "teacher"]);
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function isObjectBody(body) {
+  return body !== null && typeof body === "object" && !Array.isArray(body);
+}
+
+function requiredProfileText(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function optionalProfileText(value) {
+  if (value === undefined || value === null) return { valid: true, value: null };
+  if (typeof value !== "string") return { valid: false, value: null };
+  return { valid: true, value: value.trim() || null };
+}
+
+function optionalProfileId(value) {
+  if (value === undefined || value === null || value === "") return { valid: true, value: null };
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0
+    ? { valid: true, value: id }
+    : { valid: false, value: null };
+}
+
+function validOptionalEmail(value) {
+  return value === null || value === undefined || value === "" || (typeof value === "string" && EMAIL_PATTERN.test(value));
+}
+
+function hasUnexpectedFields(body, allowedFields) {
+  return Object.keys(body).some((field) => !allowedFields.has(field));
+}
+
+function handleProfileWriteError(res, error, action) {
+  if (error.code === "23505") return res.status(409).json({ error: "A profile with that code or admission number already exists" });
+  if (error.code === "23503") return res.status(400).json({ error: "A referenced class, student, or staff profile does not exist" });
+  console.error(`${action} failed`, { code: error.code || "unknown" });
+  return res.status(500).json({ error: action });
+}
+
+app.get("/api/dashboard/classes", async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      "SELECT id, name, level, section, created_at FROM classes ORDER BY level, name, section NULLS FIRST, id"
+    );
+    return res.json({ classes: rows });
+  } catch (err) {
+    return handleProfileWriteError(res, err, "Failed to load classes");
+  }
+});
+
+app.post("/api/dashboard/classes", async (req, res) => {
+  const body = req.body;
+  const allowedFields = new Set(["name", "level", "section"]);
+  if (!isObjectBody(body) || hasUnexpectedFields(body, allowedFields)) {
+    return res.status(400).json({ error: "Invalid class fields" });
+  }
+  const name = requiredProfileText(body.name);
+  const level = requiredProfileText(body.level);
+  const section = optionalProfileText(body.section);
+  if (!name || !level || !section.valid) {
+    return res.status(400).json({ error: "Class name and level are required; section must be text" });
+  }
+
+  try {
+    const { rows } = await pool.query(
+      `INSERT INTO classes (name, level, section)
+       VALUES ($1, $2, $3)
+       RETURNING id, name, level, section, created_at`,
+      [name, level, section.value]
+    );
+    return res.status(201).json({ class: rows[0] });
+  } catch (err) {
+    return handleProfileWriteError(res, err, "Failed to create class");
+  }
+});
+
+app.get("/api/dashboard/students", async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT s.*, c.name AS current_class_name, c.level AS current_class_level, c.section AS current_class_section
+       FROM students s
+       LEFT JOIN classes c ON c.id = s.current_class_id
+       ORDER BY s.last_name, s.first_name, s.admission_number`
+    );
+    return res.json({ students: rows });
+  } catch (err) {
+    return handleProfileWriteError(res, err, "Failed to load students");
+  }
+});
+
+app.post("/api/dashboard/students", async (req, res) => {
+  const body = req.body;
+  const allowedFields = new Set([
+    "admission_number", "first_name", "last_name", "current_class_id",
+    "guardian_name", "guardian_phone", "guardian_email", "status",
+  ]);
+  if (!isObjectBody(body) || hasUnexpectedFields(body, allowedFields)) {
+    return res.status(400).json({ error: "Invalid student fields" });
+  }
+  const admissionNumber = requiredProfileText(body.admission_number);
+  const firstName = requiredProfileText(body.first_name);
+  const lastName = requiredProfileText(body.last_name);
+  const classId = optionalProfileId(body.current_class_id);
+  const guardianName = optionalProfileText(body.guardian_name);
+  const guardianPhone = optionalProfileText(body.guardian_phone);
+  const guardianEmail = optionalProfileText(body.guardian_email);
+  const status = body.status === undefined ? "active" : requiredProfileText(body.status);
+  if (
+    !admissionNumber || !firstName || !lastName || !classId.valid ||
+    !guardianName.valid || !guardianPhone.valid || !guardianEmail.valid ||
+    !validOptionalEmail(guardianEmail.value) || !status
+  ) {
+    return res.status(400).json({ error: "Admission number, first name, and last name are required; check optional fields" });
+  }
+
+  try {
+    const { rows } = await pool.query(
+      `INSERT INTO students
+        (admission_number, first_name, last_name, current_class_id, guardian_name, guardian_phone, guardian_email, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING *`,
+      [
+        admissionNumber,
+        firstName,
+        lastName,
+        classId.value,
+        guardianName.value,
+        guardianPhone.value,
+        guardianEmail.value,
+        status,
+      ]
+    );
+    return res.status(201).json({ student: rows[0] });
+  } catch (err) {
+    return handleProfileWriteError(res, err, "Failed to create student");
+  }
+});
+
+app.patch("/api/dashboard/students", async (req, res) => {
+  const body = req.body;
+  const fields = new Set([
+    "id", "admission_number", "first_name", "last_name", "current_class_id",
+    "guardian_name", "guardian_phone", "guardian_email", "status",
+  ]);
+  if (!isObjectBody(body) || hasUnexpectedFields(body, fields)) {
+    return res.status(400).json({ error: "Invalid student fields" });
+  }
+  const id = optionalProfileId(body.id);
+  if (!id.valid || id.value === null) return res.status(400).json({ error: "A valid student id is required" });
+
+  const updates = [];
+  const values = [];
+  for (const field of ["admission_number", "first_name", "last_name", "status"]) {
+    if (!Object.prototype.hasOwnProperty.call(body, field)) continue;
+    const value = requiredProfileText(body[field]);
+    if (!value) return res.status(400).json({ error: `${field} must be a non-empty string` });
+    updates.push(`${field} = $${values.length + 1}`);
+    values.push(value);
+  }
+  if (Object.prototype.hasOwnProperty.call(body, "current_class_id")) {
+    const value = optionalProfileId(body.current_class_id);
+    if (!value.valid) return res.status(400).json({ error: "current_class_id must be a positive id or null" });
+    updates.push(`current_class_id = $${values.length + 1}`);
+    values.push(value.value);
+  }
+  for (const field of ["guardian_name", "guardian_phone", "guardian_email"]) {
+    if (!Object.prototype.hasOwnProperty.call(body, field)) continue;
+    const value = optionalProfileText(body[field]);
+    if (!value.valid || (field === "guardian_email" && !validOptionalEmail(value.value))) {
+      return res.status(400).json({ error: `${field} is invalid` });
+    }
+    updates.push(`${field} = $${values.length + 1}`);
+    values.push(value.value);
+  }
+  if (!updates.length) return res.status(400).json({ error: "At least one student field must be provided" });
+  values.push(id.value);
+
+  try {
+    const { rows } = await pool.query(
+      `UPDATE students SET ${updates.join(", ")}, updated_at = NOW()
+       WHERE id = $${values.length}
+       RETURNING *`,
+      values
+    );
+    if (!rows.length) return res.status(404).json({ error: "Student not found" });
+    return res.json({ student: rows[0] });
+  } catch (err) {
+    return handleProfileWriteError(res, err, "Failed to update student");
+  }
+});
+
+app.get("/api/dashboard/students/:id", async (req, res) => {
+  const id = optionalProfileId(req.params.id);
+  if (!id.valid || id.value === null) return res.status(400).json({ error: "Invalid student id" });
+
+  try {
+    const studentResult = await pool.query(
+      `SELECT s.*, c.name AS current_class_name, c.level AS current_class_level, c.section AS current_class_section
+       FROM students s
+       LEFT JOIN classes c ON c.id = s.current_class_id
+       WHERE s.id = $1`,
+      [id.value]
+    );
+    if (!studentResult.rows.length) return res.status(404).json({ error: "Student not found" });
+    const [ledgerResult, issuanceResult] = await Promise.all([
+      pool.query("SELECT * FROM ledger_entries WHERE student_id = $1 ORDER BY created_at DESC, id DESC", [id.value]),
+      pool.query("SELECT * FROM store_issuances WHERE student_id = $1 ORDER BY issued_at DESC, id DESC", [id.value]),
+    ]);
+    return res.json({
+      student: studentResult.rows[0],
+      ledger_entries: ledgerResult.rows,
+      store_issuances: issuanceResult.rows,
+    });
+  } catch (err) {
+    return handleProfileWriteError(res, err, "Failed to load student profile");
+  }
+});
+
+app.get("/api/dashboard/staff", async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      "SELECT id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at FROM staff ORDER BY last_name, first_name, staff_code"
+    );
+    return res.json({ staff: rows });
+  } catch (err) {
+    return handleProfileWriteError(res, err, "Failed to load staff");
+  }
+});
+
+app.post("/api/dashboard/staff", async (req, res) => {
+  const body = req.body;
+  const allowedFields = new Set(["staff_code", "first_name", "last_name", "role", "email", "phone", "status"]);
+  if (!isObjectBody(body) || hasUnexpectedFields(body, allowedFields)) {
+    return res.status(400).json({ error: "Invalid staff fields" });
+  }
+  const staffCode = requiredProfileText(body.staff_code);
+  const firstName = requiredProfileText(body.first_name);
+  const lastName = requiredProfileText(body.last_name);
+  const role = requiredProfileText(body.role);
+  const email = optionalProfileText(body.email);
+  const phone = optionalProfileText(body.phone);
+  const status = body.status === undefined ? "active" : requiredProfileText(body.status);
+  if (
+    !staffCode || !firstName || !lastName || !role || !STAFF_ROLES.has(role) ||
+    !email.valid || !validOptionalEmail(email.value) || !phone.valid || !status
+  ) {
+    return res.status(400).json({ error: "Staff code, first name, last name, and a valid role are required; check optional fields" });
+  }
+
+  try {
+    const { rows } = await pool.query(
+      `INSERT INTO staff (staff_code, first_name, last_name, role, email, phone, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at`,
+      [staffCode, firstName, lastName, role, email.value, phone.value, status]
+    );
+    return res.status(201).json({ staff: rows[0] });
+  } catch (err) {
+    return handleProfileWriteError(res, err, "Failed to create staff");
+  }
+});
+
+app.patch("/api/dashboard/staff", async (req, res) => {
+  const body = req.body;
+  const fields = new Set(["id", "staff_code", "first_name", "last_name", "role", "email", "phone", "status"]);
+  if (!isObjectBody(body) || hasUnexpectedFields(body, fields)) {
+    return res.status(400).json({ error: "Invalid staff fields" });
+  }
+  const id = optionalProfileId(body.id);
+  if (!id.valid || id.value === null) return res.status(400).json({ error: "A valid staff id is required" });
+
+  const updates = [];
+  const values = [];
+  for (const field of ["staff_code", "first_name", "last_name", "role", "status"]) {
+    if (!Object.prototype.hasOwnProperty.call(body, field)) continue;
+    const value = requiredProfileText(body[field]);
+    if (!value || (field === "role" && !STAFF_ROLES.has(value))) {
+      return res.status(400).json({ error: `${field} is invalid` });
+    }
+    updates.push(`${field} = $${values.length + 1}`);
+    values.push(value);
+  }
+  for (const field of ["email", "phone"]) {
+    if (!Object.prototype.hasOwnProperty.call(body, field)) continue;
+    const value = optionalProfileText(body[field]);
+    if (!value.valid || (field === "email" && !validOptionalEmail(value.value))) {
+      return res.status(400).json({ error: `${field} is invalid` });
+    }
+    updates.push(`${field} = $${values.length + 1}`);
+    values.push(value.value);
+  }
+  if (!updates.length) return res.status(400).json({ error: "At least one staff field must be provided" });
+  values.push(id.value);
+
+  try {
+    const { rows } = await pool.query(
+      `UPDATE staff SET ${updates.join(", ")}, updated_at = NOW()
+       WHERE id = $${values.length}
+       RETURNING id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at`,
+      values
+    );
+    if (!rows.length) return res.status(404).json({ error: "Staff member not found" });
+    return res.json({ staff: rows[0] });
+  } catch (err) {
+    return handleProfileWriteError(res, err, "Failed to update staff");
+  }
+});
+
 app.get("/api/dashboard/events", (req, res) => {
   res.set({
     "Content-Type": "text/event-stream",
