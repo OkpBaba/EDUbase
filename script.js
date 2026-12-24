@@ -635,6 +635,189 @@ async function loadAcademics() {
     : "";
 }
 
+function setReportRows(id, rows, columns, emptyMessage) {
+  const tbody = document.getElementById(id);
+  tbody.innerHTML = rows.length
+    ? rows.map((row) => `<tr>${columns.map((column) => `<td>${escapeHtml(column(row))}</td>`).join("")}</tr>`).join("")
+    : `<tr><td colspan="${columns.length}" class="muted">${emptyMessage}</td></tr>`;
+}
+
+function renderOverviewReport(report) {
+  document.getElementById("reportStudentsKpi").textContent = report.students.total;
+  document.getElementById("reportStudentsMeta").textContent = `${report.students.active} active`;
+  document.getElementById("reportPaymentsKpi").textContent = report.payments.ticket_count;
+  document.getElementById("reportPaymentsMeta").textContent = report.payments.total_amount_by_currency.length
+    ? report.payments.total_amount_by_currency.map((item) => `${item.currency} ${item.amount}`).join(" · ")
+    : "No payments in this range";
+  document.getElementById("reportLedgerKpi").textContent = report.ledger.entry_count;
+  document.getElementById("reportLedgerMeta").textContent = report.ledger.total_amount_by_currency.length
+    ? report.ledger.total_amount_by_currency.map((item) => `${item.currency} ${item.amount}`).join(" · ")
+    : "No ledger entries in this range";
+  document.getElementById("reportStoreKpi").textContent = report.store.issuance_count;
+  document.getElementById("reportStoreMeta").textContent = `${report.store.quantity_issued_in_period} quantity issued in date range`;
+  document.getElementById("reportReceiptsKpi").textContent = report.receipts.dispatch_count;
+  document.getElementById("reportReceiptsMeta").textContent =
+    `${report.receipts.dry_run_count} dry-run · ${report.receipts.provider_attempt_count} provider attempts`;
+  document.getElementById("reportScoresKpi").textContent = report.academics.recorded_score_count;
+  document.getElementById("reportScoresMeta").textContent =
+    `${report.academics.average_score_percentage}% average · ${report.academics.weighted_score_percentage}% weighted`;
+
+  setReportRows("reportClassBody", report.students.by_class, [
+    (row) => [row.level, row.name, row.section].filter(Boolean).join(" "),
+    (row) => row.total,
+    (row) => row.active,
+  ], "No classes or students found.");
+  setReportRows("reportStaffBody", report.staff.by_role, [
+    (row) => row.role,
+    (row) => row.total,
+    (row) => row.active,
+  ], "No staff found.");
+  setReportRows("reportPaymentBody", report.payments.total_amount_by_currency, [
+    (row) => row.currency,
+    (row) => row.count,
+    (row) => row.amount,
+  ], "No payment tickets found.");
+  document.getElementById("reportPaymentStatuses").textContent =
+    `Ticket statuses: ${Object.entries(report.payments.by_status).map(([status, count]) => `${status}: ${count}`).join(" · ") || "none"}`;
+  setReportRows("reportLedgerBody", report.ledger.total_amount_by_currency, [
+    (row) => row.currency,
+    (row) => row.count,
+    (row) => row.amount,
+  ], "No ledger entries found.");
+  document.getElementById("reportStoreSummary").textContent =
+    `${report.store.ledger_item_count} ledger items · ${report.store.quantity_sold} quantity sold · ${report.store.quantity_issued_for_filtered_items} issued against filtered items`;
+  setReportRows("reportStoreStatusBody", Object.entries(report.store.ledger_items_by_status).map(([status, count]) => ({ status, count })), [
+    (row) => row.status,
+    (row) => row.count,
+  ], "No store items found.");
+  document.getElementById("reportReceiptSummary").textContent =
+    `By channel: ${Object.entries(report.receipts.by_channel).map(([channel, count]) => `${channel}: ${count}`).join(" · ") || "none"}`;
+  setReportRows("reportReceiptBody", Object.entries(report.receipts.by_status).map(([status, count]) => ({ status, count })), [
+    (row) => row.status,
+    (row) => row.count,
+  ], "No receipt dispatches found.");
+  setReportRows("reportAcademicBody", [
+    { metric: "Subjects", value: report.academics.subject_count },
+    { metric: "Assessments", value: report.academics.assessment_count },
+    { metric: "Recorded scores", value: report.academics.recorded_score_count },
+    { metric: "Average score", value: `${report.academics.average_score_percentage}%` },
+    { metric: "Weighted score", value: `${report.academics.weighted_score_percentage}%` },
+    { metric: "Scores / possible", value: `${report.academics.total_score} / ${report.academics.total_possible_score}` },
+  ], [
+    (row) => row.metric,
+    (row) => row.value,
+  ], "No academic records found.");
+}
+
+function renderReconciliationReport(report) {
+  document.getElementById("reconciliationTotal").textContent = `${report.summary.total} flag(s)`;
+  const sections = [
+    {
+      title: "Payment tickets without receipt dispatches",
+      rows: report.flags.tickets_missing_receipt_dispatches,
+      describe: (row) => `${row.payment_reference} · ${row.status} · ${new Date(row.created_at).toLocaleDateString()}`,
+    },
+    {
+      title: "Ledger entries missing student or recorder links",
+      rows: report.flags.ledger_rows_missing_links,
+      describe: (row) => `Entry ${row.id} · ${row.payment_reference} · missing ${[
+        row.student_id === null ? "student" : "",
+        row.recorded_by_staff_id === null ? "staff recorder" : "",
+      ].filter(Boolean).join(" and ")}`,
+    },
+    {
+      title: "Store issuances missing student or recorder links",
+      rows: report.flags.store_issuance_rows_missing_links,
+      describe: (row) => `Issuance ${row.id} · ${row.item_name} · missing ${[
+        row.student_id === null ? "student" : "",
+        row.recorded_by_staff_id === null ? "staff recorder" : "",
+      ].filter(Boolean).join(" and ")}`,
+    },
+    {
+      title: "Active students missing scores for current-session assessments",
+      rows: report.flags.students_missing_active_assessment_scores,
+      describe: (row) => `${row.admission_number} — ${row.first_name} ${row.last_name} · ${row.assessment_title} · ${row.session_name} ${row.term}`,
+    },
+  ];
+  document.getElementById("reconciliationAlerts").innerHTML = sections.map((section) => `
+    <article class="reconciliation-alert">
+      <h3>${escapeHtml(section.title)} (${section.rows.length})</h3>
+      ${section.rows.length
+        ? `<ul>${section.rows.map((row) => `<li>${escapeHtml(section.describe(row))}</li>`).join("")}</ul>`
+        : `<p class="reconciliation-alert-empty">No flags found.</p>`}
+    </article>`).join("");
+}
+
+function currentReportQuery() {
+  const params = new URLSearchParams();
+  for (const [key, id] of [["session_id", "reportSessionSelect"], ["from", "reportFrom"], ["to", "reportTo"]]) {
+    const value = document.getElementById(id).value;
+    if (value) params.set(key, value);
+  }
+  return params;
+}
+
+async function loadReports() {
+  const message = document.getElementById("reportsMessage");
+  const params = currentReportQuery();
+  const query = params.toString() ? `?${params.toString()}` : "";
+  try {
+    const [sessionsData, overview, reconciliation] = await Promise.all([
+      profileFetch("/api/dashboard/sessions"),
+      profileFetch(`/api/dashboard/overview${query}`),
+      profileFetch("/api/dashboard/reconciliation"),
+    ]);
+    const sessionSelect = document.getElementById("reportSessionSelect");
+    const selectedSession = sessionSelect.value;
+    sessionSelect.replaceChildren(new Option("All sessions", ""));
+    for (const session of sessionsData.sessions || []) {
+      sessionSelect.add(new Option(`${session.session_name} — ${session.term}`, String(session.id)));
+    }
+    if ([...sessionSelect.options].some((option) => option.value === selectedSession)) {
+      sessionSelect.value = selectedSession;
+    }
+    renderOverviewReport(overview);
+    renderReconciliationReport(reconciliation);
+    message.textContent = "";
+  } catch (err) {
+    message.textContent = `Could not load reports: ${err.message}`;
+  }
+}
+
+async function downloadReportCsv(endpoint, filename, params) {
+  const message = document.getElementById("reportsMessage");
+  const search = params && params.toString() ? `?${params.toString()}&format=csv` : "?format=csv";
+  try {
+    const response = await adminFetch(`${endpoint}${search}`);
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.error || `HTTP ${response.status}`);
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    message.textContent = `${filename} downloaded.`;
+  } catch (err) {
+    message.textContent = `Could not export report: ${err.message}`;
+  }
+}
+
+document.getElementById("reportFilters").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  await loadReports();
+});
+document.getElementById("exportOverviewBtn").addEventListener("click", () => {
+  downloadReportCsv("/api/dashboard/overview", "edubase-overview.csv", currentReportQuery());
+});
+document.getElementById("exportReconciliationBtn").addEventListener("click", () => {
+  downloadReportCsv("/api/dashboard/reconciliation", "edubase-reconciliation.csv");
+});
+
 async function submitAcademicForm(form, endpoint, messageId, successMessage, refresh = loadAcademics) {
   const message = document.getElementById(messageId);
   const body = Object.fromEntries(new FormData(form).entries());
@@ -732,6 +915,8 @@ document.querySelectorAll(".dashboard-tab").forEach((button) => {
       await loadStaff();
     } else if (button.dataset.view === "academicsView") {
       await loadAcademics();
+    } else if (button.dataset.view === "reportsView") {
+      await loadReports();
     }
   });
 });
@@ -796,7 +981,12 @@ document.getElementById("staffForm").addEventListener("submit", async (event) =>
 
 document.getElementById("studentSearch").addEventListener("input", loadStudents);
 document.getElementById("staffSearch").addEventListener("input", loadStaff);
-document.getElementById("refreshBtn").addEventListener("click", loadTickets);
+document.getElementById("refreshBtn").addEventListener("click", () => {
+  loadTickets();
+  const activeView = document.querySelector(".dashboard-tab.active")?.dataset.view;
+  if (activeView === "reportsView") loadReports();
+  else if (activeView === "academicsView") loadAcademics();
+});
 document.getElementById("searchInput").addEventListener("input", render);
 document.getElementById("closeModalBtn").addEventListener("click", closeReceiptModal);
 document.getElementById("addItemBtn").addEventListener("click", () => {

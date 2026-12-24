@@ -102,6 +102,32 @@ button.secondary {
 .profile-message { min-height: 1.2em; margin: 0.25rem 0 0.75rem; color: var(--muted); font-size: 0.85rem; }
 .class-editor summary { color: var(--gold); cursor: pointer; font-weight: 600; }
 .class-editor[open] summary { margin-bottom: 1rem; }
+.report-head { align-items: flex-start; gap: 1rem; }
+.report-head h2, .report-grid h2 { margin: 0 0 0.75rem; font-size: 1rem; }
+.report-filter-note { margin: 0; font-size: 0.8rem; }
+.report-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; }
+.report-filters label { display: grid; gap: 0.35rem; min-width: 170px; color: var(--muted); font-size: 0.85rem; }
+.report-filters input, .report-filters select {
+  min-width: 0;
+  min-height: 2.4rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.55rem 0.75rem;
+  background: #0c0d10;
+  color: var(--text);
+  font: inherit;
+}
+.report-export-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.report-kpis .card small { display: block; margin-top: 0.4rem; color: var(--muted); }
+.report-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1.25rem; }
+.report-grid > div { min-width: 0; }
+.report-status-line { min-height: 1.2em; margin: 0 0 0.6rem; color: var(--muted); font-size: 0.85rem; }
+.reconciliation-count { color: var(--gold); }
+.reconciliation-alerts { display: grid; gap: 0.75rem; }
+.reconciliation-alert { border: 1px solid var(--border); border-radius: 9px; padding: 0.75rem; }
+.reconciliation-alert h3 { margin: 0 0 0.5rem; font-size: 0.9rem; }
+.reconciliation-alert ul { margin: 0; padding-left: 1.25rem; color: var(--muted); font-size: 0.85rem; }
+.reconciliation-alert-empty { color: var(--ok); }
 
 .container { max-width: 1180px; margin: 1.5rem auto; padding: 0 1.25rem; display: grid; gap: 1.25rem; }
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }

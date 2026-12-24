@@ -1245,6 +1245,460 @@ app.post("/api/dashboard/questions", async (req, res) => {
   }
 });
 
+function parseReportingDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value ? null : value;
+}
+
+function getReportingFilters(query) {
+  const sessionId = query.session_id === undefined ? null : requiredAcademicId(query.session_id);
+  const from = query.from === undefined ? null : parseReportingDate(query.from);
+  const to = query.to === undefined ? null : parseReportingDate(query.to);
+  if (query.session_id !== undefined && sessionId === null) return { error: "session_id must be a positive id" };
+  if (query.from !== undefined && from === null) return { error: "from must be a valid YYYY-MM-DD date" };
+  if (query.to !== undefined && to === null) return { error: "to must be a valid YYYY-MM-DD date" };
+  if (from && to && from > to) return { error: "from must be on or before to" };
+  return { filters: { session_id: sessionId, from, to } };
+}
+
+function appendReportDateFilters(column, filters, values, conditions) {
+  if (filters.from) {
+    values.push(filters.from);
+    conditions.push(`${column} >= ($${values.length}::date::timestamp AT TIME ZONE 'UTC')`);
+  }
+  if (filters.to) {
+    values.push(filters.to);
+    conditions.push(`${column} < (($${values.length}::date + INTERVAL '1 day') AT TIME ZONE 'UTC')`);
+  }
+}
+
+function csvCell(value) {
+  let text = value === null || value === undefined ? "" : String(value);
+  if (/^[\t\r ]*[=+\-@]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function toCsv(rows) {
+  return rows.map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
+}
+
+function overviewCsvRows(report) {
+  const rows = [["section", "metric", "dimension", "value"]];
+  const add = (section, metric, dimension, value) => rows.push([section, metric, dimension || "", value ?? ""]);
+  add("students", "total", "", report.students.total);
+  add("students", "active", "", report.students.active);
+  for (const item of report.students.by_class) {
+    add("students", "by_class", `${item.level || ""} ${item.name}`.trim(), `total=${item.total}; active=${item.active}`);
+  }
+  add("staff", "by_role", "total", report.staff.total);
+  for (const item of report.staff.by_role) add("staff", "by_role", item.role, `total=${item.total}; active=${item.active}`);
+  add("payments", "ticket_count", "", report.payments.ticket_count);
+  for (const item of report.payments.total_amount_by_currency) {
+    add("payments", "total_amount", item.currency, `${item.count} tickets; ${item.amount}`);
+  }
+  for (const [status, count] of Object.entries(report.payments.by_status)) add("payments", "status", status, count);
+  add("ledger", "entry_count", "", report.ledger.entry_count);
+  for (const item of report.ledger.total_amount_by_currency) {
+    add("ledger", "total_amount", item.currency, `${item.count} entries; ${item.amount}`);
+  }
+  add("store", "issuance_count_in_period", "", report.store.issuance_count);
+  add("store", "quantity_issued_in_period", "", report.store.quantity_issued_in_period);
+  for (const [status, count] of Object.entries(report.store.ledger_items_by_status)) add("store", "ledger_item_status", status, count);
+  add("receipts", "dispatch_count", "", report.receipts.dispatch_count);
+  for (const [status, count] of Object.entries(report.receipts.by_status)) add("receipts", "status", status, count);
+  add("receipts", "dry_run_count", "", report.receipts.dry_run_count);
+  add("receipts", "provider_attempt_count", "", report.receipts.provider_attempt_count);
+  add("academics", "subject_count", "", report.academics.subject_count);
+  add("academics", "assessment_count", "", report.academics.assessment_count);
+  add("academics", "recorded_score_count", "", report.academics.recorded_score_count);
+  add("academics", "average_score_percentage", "", report.academics.average_score_percentage);
+  add("academics", "weighted_score_percentage", "", report.academics.weighted_score_percentage);
+  return rows;
+}
+
+function reconciliationCsvRows(report) {
+  const rows = [[
+    "flag_type", "record_type", "record_id", "related_id", "reference",
+    "student_id", "recorded_by_staff_id", "details",
+  ]];
+  for (const row of report.flags.tickets_missing_receipt_dispatches) {
+    rows.push([
+      "ticket_missing_receipt_dispatch", "payment_ticket", row.ticket_id, "",
+      row.payment_reference, "", "", `created_at=${row.created_at}; status=${row.status}`,
+    ]);
+  }
+  for (const row of report.flags.ledger_rows_missing_links) {
+    rows.push([
+      "ledger_missing_link", "ledger_entry", row.id, row.payment_reference,
+      row.receipt_reference, row.student_id, row.recorded_by_staff_id,
+      `student_id_missing=${row.student_id === null}; recorded_by_staff_id_missing=${row.recorded_by_staff_id === null}`,
+    ]);
+  }
+  for (const row of report.flags.store_issuance_rows_missing_links) {
+    rows.push([
+      "store_issuance_missing_link", "store_issuance", row.id, row.ledger_entry_id,
+      row.item_name, row.student_id, row.recorded_by_staff_id,
+      `student_id_missing=${row.student_id === null}; recorded_by_staff_id_missing=${row.recorded_by_staff_id === null}`,
+    ]);
+  }
+  for (const row of report.flags.students_missing_active_assessment_scores) {
+    rows.push([
+      "active_assessment_score_missing", "student_assessment", row.student_id, row.assessment_id,
+      row.admission_number, row.student_id, "", `${row.first_name} ${row.last_name}; ${row.assessment_title}; ${row.session_name} ${row.term}`,
+    ]);
+  }
+  return rows;
+}
+
+function handleReportingError(res, error, action) {
+  console.error(`${action} failed`, { code: error.code || "unknown" });
+  return res.status(500).json({ error: action });
+}
+
+app.get("/api/dashboard/overview", async (req, res) => {
+  const parsedFilters = getReportingFilters(req.query);
+  if (parsedFilters.error) return res.status(400).json({ error: parsedFilters.error });
+  const filters = parsedFilters.filters;
+  const format = req.query.format || "json";
+  if (format !== "json" && format !== "csv") return res.status(400).json({ error: "format must be json or csv" });
+
+  const ticketValues = [];
+  const ticketConditions = [];
+  const ledgerValues = [];
+  const ledgerConditions = [];
+  const issuanceValues = [];
+  const issuanceConditions = [];
+  const storeItemValues = [];
+  const storeItemConditions = [];
+  const receiptValues = [];
+  const receiptConditions = [];
+  const subjectValues = [];
+  const subjectConditions = [];
+  const assessmentValues = [];
+  const assessmentConditions = [];
+  const scoreValues = [];
+  const scoreConditions = [];
+  appendReportDateFilters("t.created_at", filters, ticketValues, ticketConditions);
+  appendReportDateFilters("le.created_at", filters, ledgerValues, ledgerConditions);
+  appendReportDateFilters("si.issued_at", filters, issuanceValues, issuanceConditions);
+  appendReportDateFilters("le.created_at", filters, storeItemValues, storeItemConditions);
+  appendReportDateFilters("rd.created_at", filters, receiptValues, receiptConditions);
+  appendReportDateFilters("created_at", filters, subjectValues, subjectConditions);
+  appendReportDateFilters("a.created_at", filters, assessmentValues, assessmentConditions);
+  appendReportDateFilters("ss.created_at", filters, scoreValues, scoreConditions);
+  if (filters.session_id !== null) {
+    assessmentValues.push(filters.session_id);
+    assessmentConditions.push(`a.session_id = $${assessmentValues.length}`);
+    scoreValues.push(filters.session_id);
+    scoreConditions.push(`a.session_id = $${scoreValues.length}`);
+  }
+  const whereClause = (conditions) => conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+
+  try {
+    const [
+      studentTotalsResult,
+      studentsByClassResult,
+      staffByRoleResult,
+      paymentsResult,
+      ledgerResult,
+      storeItemsResult,
+      issuancesResult,
+      receiptsResult,
+      subjectsResult,
+      assessmentsResult,
+      scoresResult,
+    ] = await Promise.all([
+      pool.query(
+        `SELECT COUNT(*)::bigint AS total,
+                COUNT(*) FILTER (WHERE status = 'active')::bigint AS active
+         FROM students`
+      ),
+      pool.query(
+        `SELECT c.id AS class_id, c.name, c.level, c.section,
+                COUNT(s.id)::bigint AS total,
+                COUNT(s.id) FILTER (WHERE s.status = 'active')::bigint AS active
+         FROM classes c
+         LEFT JOIN students s ON s.current_class_id = c.id
+         GROUP BY c.id, c.name, c.level, c.section
+         UNION ALL
+         SELECT NULL::bigint AS class_id, 'Unassigned'::text AS name, NULL::text AS level, NULL::text AS section,
+                COUNT(*)::bigint AS total,
+                COUNT(*) FILTER (WHERE status = 'active')::bigint AS active
+         FROM students
+         WHERE current_class_id IS NULL
+         HAVING COUNT(*) > 0
+         ORDER BY level NULLS LAST, name, section NULLS FIRST`
+      ),
+      pool.query(
+        `SELECT role, COUNT(*)::bigint AS total,
+                COUNT(*) FILTER (WHERE status = 'active')::bigint AS active
+         FROM staff
+         GROUP BY role
+         ORDER BY role`
+      ),
+      pool.query(
+        `WITH grouped AS (
+           SELECT currency, status, COUNT(*)::bigint AS status_count, SUM(amount_paid) AS status_amount
+           FROM payment_tickets t
+           ${whereClause(ticketConditions)}
+           GROUP BY currency, status
+         )
+         SELECT currency, status, status_count, status_amount,
+                SUM(status_count) OVER (PARTITION BY currency) AS currency_count,
+                SUM(status_amount) OVER (PARTITION BY currency) AS currency_total
+         FROM grouped
+         ORDER BY currency, status`,
+        ticketValues
+      ),
+      pool.query(
+        `SELECT currency, COUNT(*)::bigint AS entry_count,
+                COALESCE(SUM(amount), 0)::text AS total_amount
+         FROM ledger_entries le
+         ${whereClause(ledgerConditions)}
+         GROUP BY currency
+         ORDER BY currency`,
+        ledgerValues
+      ),
+      pool.query(
+        `WITH ledger_items AS (
+           SELECT le.id, le.quantity, COALESCE(SUM(si.issued_quantity), 0) AS issued_quantity
+           FROM ledger_entries le
+           LEFT JOIN store_issuances si ON si.ledger_entry_id = le.id
+           ${whereClause(storeItemConditions)}
+           GROUP BY le.id, le.quantity
+         )
+         SELECT COUNT(*)::bigint AS item_count,
+                COUNT(*) FILTER (WHERE issued_quantity = 0)::bigint AS pending,
+                COUNT(*) FILTER (WHERE issued_quantity > 0 AND issued_quantity < quantity)::bigint AS partial,
+                COUNT(*) FILTER (WHERE issued_quantity >= quantity)::bigint AS issued,
+                COALESCE(SUM(quantity), 0)::text AS quantity_sold,
+                COALESCE(SUM(issued_quantity), 0)::text AS quantity_issued
+         FROM ledger_items`,
+        storeItemValues
+      ),
+      pool.query(
+        `SELECT COUNT(*)::bigint AS issuance_count,
+                COALESCE(SUM(issued_quantity), 0)::text AS quantity_issued
+         FROM store_issuances si
+         ${whereClause(issuanceConditions)}`,
+        issuanceValues
+      ),
+      pool.query(
+        `SELECT channel, status, COUNT(*)::bigint AS dispatch_count,
+                COUNT(*) FILTER (WHERE COALESCE(error_message, '') LIKE 'Dry run:%')::bigint AS dry_run_count,
+                COUNT(*) FILTER (WHERE COALESCE(error_message, '') NOT LIKE 'Dry run:%')::bigint AS provider_attempt_count
+         FROM receipt_dispatches rd
+         ${whereClause(receiptConditions)}
+         GROUP BY channel, status
+         ORDER BY channel, status`,
+        receiptValues
+      ),
+      pool.query(
+        `SELECT COUNT(*)::bigint AS subject_count
+         FROM subjects
+         ${whereClause(subjectConditions)}`,
+        subjectValues
+      ),
+      pool.query(
+        `SELECT type, COUNT(*)::bigint AS assessment_count
+         FROM assessments a
+         ${whereClause(assessmentConditions)}
+         GROUP BY type
+         ORDER BY type`,
+        assessmentValues
+      ),
+      pool.query(
+        `SELECT COUNT(*)::bigint AS recorded_score_count,
+                COALESCE(ROUND(AVG((ss.score / a.max_score) * 100), 2), 0)::float8 AS average_score_percentage,
+                COALESCE(ROUND(SUM(ss.score) / NULLIF(SUM(a.max_score), 0) * 100, 2), 0)::float8 AS weighted_score_percentage,
+                COALESCE(SUM(ss.score), 0)::text AS total_score,
+                COALESCE(SUM(a.max_score), 0)::text AS total_possible_score
+         FROM student_scores ss
+         JOIN assessments a ON a.id = ss.assessment_id
+         ${whereClause(scoreConditions)}`,
+        scoreValues
+      ),
+    ]);
+
+    const paymentGroups = paymentsResult.rows;
+    const paymentCurrencies = new Map();
+    const paymentStatuses = {};
+    for (const row of paymentGroups) {
+      if (!paymentCurrencies.has(row.currency)) {
+        paymentCurrencies.set(row.currency, {
+          currency: row.currency,
+          count: Number(row.currency_count),
+          amount: String(row.currency_total || "0"),
+        });
+      }
+      paymentStatuses[row.status] = (paymentStatuses[row.status] || 0) + Number(row.status_count);
+    }
+    const ledgerCurrencies = ledgerResult.rows.map((row) => ({
+      currency: row.currency,
+      count: Number(row.entry_count),
+      amount: String(row.total_amount),
+    }));
+    const staffRoleCounts = new Map(staffByRoleResult.rows.map((row) => [row.role, row]));
+    const staffByRole = [...STAFF_ROLES].sort().map((role) => {
+      const row = staffRoleCounts.get(role);
+      return {
+        role,
+        total: Number(row?.total || 0),
+        active: Number(row?.active || 0),
+      };
+    });
+    const receiptByStatus = { pending: 0, sent: 0, failed: 0 };
+    const receiptsByChannel = {};
+    let dryRunCount = 0;
+    let providerAttemptCount = 0;
+    for (const row of receiptsResult.rows) {
+      const count = Number(row.dispatch_count);
+      receiptByStatus[row.status] = (receiptByStatus[row.status] || 0) + count;
+      dryRunCount += Number(row.dry_run_count);
+      providerAttemptCount += Number(row.provider_attempt_count);
+      receiptsByChannel[row.channel] = (receiptsByChannel[row.channel] || 0) + count;
+    }
+    const assessmentCounts = { ca: 0, test: 0, exam: 0 };
+    for (const row of assessmentsResult.rows) assessmentCounts[row.type] = Number(row.assessment_count);
+    const storeItems = storeItemsResult.rows[0] || {};
+    const issuanceTotals = issuancesResult.rows[0] || {};
+    const scoreTotals = scoresResult.rows[0] || {};
+    const report = {
+      filters,
+      students: {
+        total: Number(studentTotalsResult.rows[0]?.total || 0),
+        active: Number(studentTotalsResult.rows[0]?.active || 0),
+        by_class: studentsByClassResult.rows.map((row) => ({
+          class_id: row.class_id === null ? null : Number(row.class_id),
+          name: row.name,
+          level: row.level,
+          section: row.section,
+          total: Number(row.total),
+          active: Number(row.active),
+        })),
+      },
+      staff: {
+        total: staffByRole.reduce((total, row) => total + row.total, 0),
+        by_role: staffByRole,
+      },
+      payments: {
+        ticket_count: paymentGroups.reduce((total, row) => total + Number(row.status_count), 0),
+        total_amount_by_currency: [...paymentCurrencies.values()],
+        by_status: paymentStatuses,
+      },
+      ledger: {
+        entry_count: ledgerCurrencies.reduce((total, row) => total + row.count, 0),
+        total_amount_by_currency: ledgerCurrencies,
+      },
+      store: {
+        issuance_count: Number(issuanceTotals.issuance_count || 0),
+        quantity_issued_in_period: String(issuanceTotals.quantity_issued || "0"),
+        ledger_item_count: Number(storeItems.item_count || 0),
+        quantity_sold: String(storeItems.quantity_sold || "0"),
+        quantity_issued_for_filtered_items: String(storeItems.quantity_issued || "0"),
+        ledger_items_by_status: {
+          pending: Number(storeItems.pending || 0),
+          partial: Number(storeItems.partial || 0),
+          issued: Number(storeItems.issued || 0),
+        },
+      },
+      receipts: {
+        dispatch_count: Object.values(receiptByStatus).reduce((total, count) => total + count, 0),
+        by_status: receiptByStatus,
+        by_channel: receiptsByChannel,
+        dry_run_count: dryRunCount,
+        provider_attempt_count: providerAttemptCount,
+      },
+      academics: {
+        subject_count: Number(subjectsResult.rows[0]?.subject_count || 0),
+        assessment_count: Object.values(assessmentCounts).reduce((total, count) => total + count, 0),
+        assessments_by_type: assessmentCounts,
+        recorded_score_count: Number(scoreTotals.recorded_score_count || 0),
+        average_score_percentage: Number(scoreTotals.average_score_percentage || 0),
+        weighted_score_percentage: Number(scoreTotals.weighted_score_percentage || 0),
+        total_score: String(scoreTotals.total_score || "0"),
+        total_possible_score: String(scoreTotals.total_possible_score || "0"),
+      },
+    };
+
+    if (format === "csv") {
+      res.type("text/csv");
+      res.attachment("edubase-overview.csv");
+      return res.send(toCsv(overviewCsvRows(report)));
+    }
+    return res.json(report);
+  } catch (err) {
+    return handleReportingError(res, err, "Failed to load dashboard overview");
+  }
+});
+
+app.get("/api/dashboard/reconciliation", async (req, res) => {
+  const format = req.query.format || "json";
+  if (format !== "json" && format !== "csv") return res.status(400).json({ error: "format must be json or csv" });
+
+  try {
+    const [
+      ticketsResult,
+      ledgerResult,
+      issuancesResult,
+      missingScoresResult,
+    ] = await Promise.all([
+      pool.query(
+        `SELECT t.id AS ticket_id, t.payment_reference, t.status, t.created_at
+         FROM payment_tickets t
+         WHERE NOT EXISTS (
+           SELECT 1 FROM receipt_dispatches rd WHERE rd.ticket_id = t.id
+         )
+         ORDER BY t.created_at DESC, t.id DESC`
+      ),
+      pool.query(
+        `SELECT id, payment_reference, receipt_reference, student_id, recorded_by_staff_id, created_at
+         FROM ledger_entries
+         WHERE student_id IS NULL OR recorded_by_staff_id IS NULL
+         ORDER BY created_at DESC, id DESC`
+      ),
+      pool.query(
+        `SELECT id, ledger_entry_id, item_name, student_id, recorded_by_staff_id, issued_at
+         FROM store_issuances
+         WHERE student_id IS NULL OR recorded_by_staff_id IS NULL
+         ORDER BY issued_at DESC, id DESC`
+      ),
+      pool.query(
+        `SELECT st.id AS student_id, st.admission_number, st.first_name, st.last_name,
+                a.id AS assessment_id, a.title AS assessment_title, ses.session_name, ses.term
+         FROM assessments a
+         JOIN academic_sessions ses ON ses.id = a.session_id AND ses.is_current = TRUE
+         JOIN students st ON st.current_class_id = a.class_id AND st.status = 'active'
+         WHERE NOT EXISTS (
+           SELECT 1 FROM student_scores ss
+           WHERE ss.assessment_id = a.id AND ss.student_id = st.id
+         )
+         ORDER BY ses.session_name, ses.term, a.title, st.last_name, st.first_name`
+      ),
+    ]);
+    const flags = {
+      tickets_missing_receipt_dispatches: ticketsResult.rows,
+      ledger_rows_missing_links: ledgerResult.rows,
+      store_issuance_rows_missing_links: issuancesResult.rows,
+      students_missing_active_assessment_scores: missingScoresResult.rows,
+    };
+    const summary = Object.fromEntries(
+      Object.entries(flags).map(([name, rows]) => [name, rows.length])
+    );
+    summary.total = Object.values(summary).reduce((total, count) => total + count, 0);
+    const report = { summary, flags };
+    if (format === "csv") {
+      res.type("text/csv");
+      res.attachment("edubase-reconciliation.csv");
+      return res.send(toCsv(reconciliationCsvRows(report)));
+    }
+    return res.json(report);
+  } catch (err) {
+    return handleReportingError(res, err, "Failed to load dashboard reconciliation");
+  }
+});
+
 app.get("/api/dashboard/events", (req, res) => {
   res.set({
     "Content-Type": "text/event-stream",

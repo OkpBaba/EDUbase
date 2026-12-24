@@ -28,6 +28,7 @@
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="studentsView">Students</button>
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="staffView">Staff</button>
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="academicsView">Academics</button>
+      <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="reportsView">Overview / Reports</button>
     </nav>
 
     <div id="paymentsView" class="dashboard-view">
@@ -262,6 +263,105 @@
           <thead><tr><th>Question</th><th>Class</th><th>Subject</th><th>Type</th><th>Options</th><th>Answer</th></tr></thead>
           <tbody id="questionsBody"><tr><td colspan="6" class="muted">No questions loaded.</td></tr></tbody>
         </table></div>
+      </section>
+    </section>
+
+    <section id="reportsView" class="dashboard-view hidden" role="tabpanel">
+      <section class="panel">
+        <div class="panel-head report-head">
+          <div>
+            <h2>School Owner Overview</h2>
+            <p class="muted report-filter-note">UTC dates filter dated activity; student and staff counts show the current roster. Session filters apply to assessments and recorded scores (subjects are session-independent).</p>
+          </div>
+          <div class="report-export-actions">
+            <button id="exportOverviewBtn" type="button" class="secondary">Export overview CSV</button>
+            <button id="exportReconciliationBtn" type="button" class="secondary">Export reconciliation CSV</button>
+          </div>
+        </div>
+        <form id="reportFilters" class="report-filters">
+          <label>Academic session
+            <select id="reportSessionSelect" name="session_id"><option value="">All sessions</option></select>
+          </label>
+          <label>From<input id="reportFrom" name="from" type="date" /></label>
+          <label>To<input id="reportTo" name="to" type="date" /></label>
+          <button type="submit">Apply filters</button>
+        </form>
+        <p id="reportsMessage" class="profile-message" aria-live="polite"></p>
+      </section>
+
+      <section class="kpis report-kpis" aria-label="Reporting key metrics">
+        <article class="card"><span>Students</span><strong id="reportStudentsKpi">—</strong><small id="reportStudentsMeta"></small></article>
+        <article class="card"><span>Payment tickets</span><strong id="reportPaymentsKpi">—</strong><small id="reportPaymentsMeta"></small></article>
+        <article class="card"><span>Ledger entries</span><strong id="reportLedgerKpi">—</strong><small id="reportLedgerMeta"></small></article>
+        <article class="card"><span>Store issuances</span><strong id="reportStoreKpi">—</strong><small id="reportStoreMeta"></small></article>
+        <article class="card"><span>Digital receipts</span><strong id="reportReceiptsKpi">—</strong><small id="reportReceiptsMeta"></small></article>
+        <article class="card"><span>Recorded scores</span><strong id="reportScoresKpi">—</strong><small id="reportScoresMeta"></small></article>
+      </section>
+
+      <section class="panel">
+        <h2>Students by class</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Class</th><th>Total</th><th>Active</th></tr></thead>
+          <tbody id="reportClassBody"><tr><td colspan="3" class="muted">Apply filters to load report.</td></tr></tbody>
+        </table></div>
+      </section>
+
+      <section class="panel report-grid">
+        <div>
+          <h2>Staff by role</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Role</th><th>Total</th><th>Active</th></tr></thead>
+            <tbody id="reportStaffBody"><tr><td colspan="3" class="muted">No report data.</td></tr></tbody>
+          </table></div>
+        </div>
+        <div>
+          <h2>Payments by currency</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Currency</th><th>Tickets</th><th>Total</th></tr></thead>
+            <tbody id="reportPaymentBody"><tr><td colspan="3" class="muted">No report data.</td></tr></tbody>
+          </table></div>
+          <p id="reportPaymentStatuses" class="report-status-line"></p>
+        </div>
+        <div>
+          <h2>Ledger by currency</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Currency</th><th>Entries</th><th>Total</th></tr></thead>
+            <tbody id="reportLedgerBody"><tr><td colspan="3" class="muted">No report data.</td></tr></tbody>
+          </table></div>
+        </div>
+        <div>
+          <h2>Store fulfillment</h2>
+          <p id="reportStoreSummary" class="report-status-line"></p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Ledger item status</th><th>Count</th></tr></thead>
+            <tbody id="reportStoreStatusBody"><tr><td colspan="2" class="muted">No report data.</td></tr></tbody>
+          </table></div>
+        </div>
+        <div>
+          <h2>Receipt dispatches</h2>
+          <p id="reportReceiptSummary" class="report-status-line"></p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Status</th><th>Count</th></tr></thead>
+            <tbody id="reportReceiptBody"><tr><td colspan="2" class="muted">No report data.</td></tr></tbody>
+          </table></div>
+        </div>
+        <div>
+          <h2>Academic summary</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Metric</th><th>Value</th></tr></thead>
+            <tbody id="reportAcademicBody"><tr><td colspan="2" class="muted">No report data.</td></tr></tbody>
+          </table></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Reconciliation alerts</h2>
+          <strong id="reconciliationTotal" class="reconciliation-count">—</strong>
+        </div>
+        <div id="reconciliationAlerts" class="reconciliation-alerts">
+          <p class="muted">Apply filters to load reconciliation flags.</p>
+        </div>
       </section>
     </section>
   </main>
