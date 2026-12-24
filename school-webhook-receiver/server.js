@@ -3,6 +3,7 @@ const express = require("express");
 const { Pool } = require("pg");
 const path = require("path");
 require("dotenv").config();
+const { dispatchReceiptsForTicket } = require("./receipt-dispatch");
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -562,9 +563,9 @@ app.post(
         outcome: result.duplicate ? "duplicate" : "ticket-created",
         httpStatus: 200,
       });
-      notifyDashboard();
 
       if (result.duplicate) {
+        notifyDashboard();
         return res.status(200).json({
           status: "duplicate_ignored",
           reference: String(reference),
@@ -572,6 +573,20 @@ app.post(
         });
       }
 
+      if (result.ticket) {
+        try {
+          const dispatches = await dispatchReceiptsForTicket({ pool, ticket: result.ticket });
+          console.info("Receipt dispatch attempts recorded", {
+            reference: String(reference),
+            count: dispatches.length,
+            statuses: dispatches.map((dispatch) => dispatch.status),
+          });
+        } catch (err) {
+          console.error("Receipt dispatch setup failed", { code: err.code || "unknown" });
+        }
+      }
+
+      notifyDashboard();
       return res.status(200).json({
         status: "ticket_created",
         reference: String(reference),
@@ -724,6 +739,31 @@ app.post("/api/tickets/:reference/issue", requireAdminKey, async (req, res) => {
   }
 });
 
+app.post("/api/dashboard/tickets/:id/resend-receipt", async (req, res) => {
+  const ticketId = String(req.params.id || "");
+  if (!/^[1-9]\d*$/.test(ticketId)) {
+    return res.status(400).json({ error: "Invalid ticket id" });
+  }
+
+  try {
+    const result = await pool.query(
+      `SELECT id, payment_reference, amount_paid, currency, payer_name, payer_email, raw_payload, created_at
+       FROM payment_tickets
+       WHERE id = $1`,
+      [ticketId]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Payment ticket not found" });
+    }
+
+    const dispatches = await dispatchReceiptsForTicket({ pool, ticket: result.rows[0] });
+    return res.status(200).json({ status: "receipt_dispatches_recorded", dispatches });
+  } catch (err) {
+    console.error("Receipt resend failed", { code: err.code || "unknown" });
+    return res.status(500).json({ error: "Failed to create receipt dispatches" });
+  }
+});
+
 // Protected admin endpoint to inspect recent tickets
 app.get("/admin/tickets", requireAdminKey, async (req, res) => {
   try {
@@ -761,9 +801,29 @@ app.get("/api/dashboard/tickets", async (req, res) => {
               t.status, t.created_at,
               r.payment_date, r.student_name, r.parent_name, r.student_class,
               r.issued_by, r.notes, r.items_json,
-              r.issued_at
+              r.issued_at,
+              COALESCE(receipt.receipt_dispatches, '[]'::jsonb) AS receipt_dispatches
        FROM payment_tickets t
        LEFT JOIN receipt_details r ON r.payment_reference = t.payment_reference
+       LEFT JOIN LATERAL (
+         SELECT jsonb_agg(
+           jsonb_build_object(
+             'id', latest.id,
+             'channel', latest.channel,
+             'status', latest.status,
+             'sent_at', latest.sent_at,
+             'created_at', latest.created_at
+           )
+           ORDER BY latest.created_at DESC
+         ) AS receipt_dispatches
+         FROM (
+           SELECT DISTINCT ON (channel)
+             id, channel, status, sent_at, created_at
+           FROM receipt_dispatches
+           WHERE ticket_id = t.id
+           ORDER BY channel, created_at DESC, id DESC
+         ) latest
+       ) receipt ON TRUE
        ORDER BY t.created_at DESC
        LIMIT 100`
     );

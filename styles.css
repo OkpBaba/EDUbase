@@ -92,6 +92,11 @@ th, td { padding: 0.7rem 0.6rem; border-bottom: 1px solid var(--border); text-al
 th { color: var(--muted); font-weight: 600; }
 .status-ok { color: var(--ok); font-weight: 600; }
 .status-warn { color: var(--warn); font-weight: 600; }
+.receipt-status { display: inline-block; font-size: 0.75rem; font-weight: 700; white-space: nowrap; }
+.receipt-status-sent { color: var(--ok); }
+.receipt-status-pending, .receipt-status-none { color: var(--warn); }
+.receipt-status-failed { color: #ef4444; }
+.receipt-action-message { min-height: 1.2em; margin: 0.75rem 0 0; color: var(--muted); font-size: 0.85rem; }
 .muted { color: var(--muted); text-align: center; }
 .action-group { display: flex; gap: 0.4rem; flex-wrap: wrap; }
 button.small { padding: 0.38rem 0.65rem; font-size: 0.8rem; }

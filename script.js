@@ -245,13 +245,15 @@ function render() {
 
   const tbody = document.getElementById("ticketsBody");
   if (!filtered.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="muted">No matching payment tickets.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="muted">No matching payment tickets.</td></tr>`;
     return;
   }
 
   tbody.innerHTML = filtered
     .map((t) => {
       const isIssued = Boolean(t.issued_at) || issuedRefs.has(t.payment_reference);
+      const receiptSummary = getReceiptSummary(t.receipt_dispatches);
+      const ticketId = /^\d+$/.test(String(t.id)) ? String(t.id) : "";
       return `
       <tr>
         <td><code>${t.payment_reference}</code></td>
@@ -261,6 +263,7 @@ function render() {
         <td class="${isIssued ? "status-ok" : "status-warn"}">
           ${isIssued ? "ISSUED" : "PENDING ISSUE"}
         </td>
+        <td><span class="receipt-status ${receiptSummary.className}" title="${receiptSummary.title}">${receiptSummary.label}</span></td>
         <td>${t.created_at ? new Date(t.created_at).toLocaleString() : "—"}</td>
         <td>
           <div class="action-group">
@@ -270,6 +273,7 @@ function render() {
                 : `<button class="secondary small" data-issue="${t.payment_reference}">Mark Issued</button>`
             }
             <button class="small" data-receipt="${t.payment_reference}">Receipt / Print</button>
+            <button class="secondary small" data-resend-receipt="${ticketId}" ${ticketId ? "" : "disabled"}>Resend receipt</button>
           </div>
         </td>
       </tr>
@@ -283,6 +287,63 @@ function render() {
   tbody.querySelectorAll("button[data-receipt]").forEach((btn) => {
     btn.addEventListener("click", () => openReceiptModal(btn.dataset.receipt));
   });
+  tbody.querySelectorAll("button[data-resend-receipt]").forEach((btn) => {
+    btn.addEventListener("click", () => resendReceipt(btn.dataset.resendReceipt, btn));
+  });
+}
+
+function getReceiptSummary(dispatches) {
+  const rows = Array.isArray(dispatches) ? dispatches : [];
+  if (!rows.length) {
+    return { label: "NOT SENT", className: "receipt-status-none", title: "No delivery attempts recorded" };
+  }
+
+  const statuses = rows.map((row) => row.status);
+  const label = statuses.every((status) => status === "sent")
+    ? "SENT"
+    : statuses.every((status) => status === "pending")
+      ? "PENDING"
+      : statuses.every((status) => status === "failed")
+        ? "FAILED"
+        : "PARTIAL";
+  const className = label === "SENT"
+    ? "receipt-status-sent"
+    : label === "FAILED"
+      ? "receipt-status-failed"
+      : "receipt-status-pending";
+  const title = rows
+    .map((row) => `${row.channel}: ${row.status}`)
+    .join("; ");
+  return { label, className, title };
+}
+
+async function resendReceipt(ticketId, button) {
+  const message = document.getElementById("receiptActionMessage");
+  button.disabled = true;
+  button.textContent = "Sending...";
+  message.textContent = "";
+  try {
+    const response = await adminFetch(`/api/dashboard/tickets/${encodeURIComponent(ticketId)}/resend-receipt`, {
+      method: "POST",
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+    const dispatches = result.dispatches || [];
+    const dryRun = dispatches.some((dispatch) =>
+      dispatch.status === "pending" && String(dispatch.error_message || "").startsWith("Dry run:")
+    );
+    message.textContent = !dispatches.length
+      ? "No valid email or WhatsApp recipient is available for this ticket."
+      : dryRun
+        ? "Receipt recorded as pending; configure provider environment variables to enable delivery."
+        : "Receipt dispatch recorded. Check the status badge for delivery state.";
+    await loadTickets();
+  } catch (err) {
+    message.textContent = `Receipt resend failed: ${err.message}`;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Resend receipt";
+  }
 }
 
 async function loadDeliveryStatus() {
@@ -313,7 +374,7 @@ async function loadTickets() {
     render();
   } catch (err) {
     document.getElementById("ticketsBody").innerHTML =
-      `<tr><td colspan="7" class="muted">Could not load tickets (${err.message}). Start the server and check /api/dashboard/tickets.</td></tr>`;
+      `<tr><td colspan="8" class="muted">Could not load tickets (${err.message}). Start the server and check /api/dashboard/tickets.</td></tr>`;
   }
 }
 
