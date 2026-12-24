@@ -79,7 +79,7 @@ button.secondary {
 }
 .profile-form h3 { grid-column: 1 / -1; margin: 0; color: var(--gold); font-size: 0.95rem; }
 .profile-form label { display: grid; gap: 0.35rem; color: var(--muted); font-size: 0.85rem; }
-.profile-form input, .profile-form select {
+.profile-form input, .profile-form select, .profile-form textarea {
   min-width: 0;
   width: 100%;
   border: 1px solid var(--border);
@@ -89,6 +89,15 @@ button.secondary {
   color: var(--text);
   font: inherit;
 }
+.profile-form textarea { min-height: 5rem; resize: vertical; }
+.profile-form .checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.4rem;
+}
+.profile-form .checkbox-label input { width: auto; min-width: 0; }
+.results-summary { min-height: 1.2em; color: var(--gold); font-weight: 600; }
 .profile-form button { min-height: 2.4rem; }
 .profile-message { min-height: 1.2em; margin: 0.25rem 0 0.75rem; color: var(--muted); font-size: 0.85rem; }
 .class-editor summary { color: var(--gold); cursor: pointer; font-weight: 600; }

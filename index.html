@@ -27,6 +27,7 @@
       <button type="button" class="dashboard-tab active" role="tab" aria-selected="true" data-view="paymentsView">Payments</button>
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="studentsView">Students</button>
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="staffView">Staff</button>
+      <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="academicsView">Academics</button>
     </nav>
 
     <div id="paymentsView" class="dashboard-view">
@@ -146,6 +147,121 @@
             <tbody id="staffBody"><tr><td colspan="5" class="muted">Load staff profiles to view records.</td></tr></tbody>
           </table>
         </div>
+      </section>
+    </section>
+
+    <section id="academicsView" class="dashboard-view hidden" role="tabpanel">
+      <p id="academicsLoadMessage" class="profile-message" aria-live="polite"></p>
+      <section class="panel">
+        <h2>Subjects</h2>
+        <form id="subjectForm" class="profile-form">
+          <h3>Add Subject</h3>
+          <label>Subject name<input name="name" required /></label>
+          <label>Subject code<input name="code" required /></label>
+          <button type="submit">Add Subject</button>
+        </form>
+        <p id="subjectMessage" class="profile-message" aria-live="polite"></p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Code</th><th>Subject</th></tr></thead>
+          <tbody id="subjectsBody"><tr><td colspan="2" class="muted">No subjects loaded.</td></tr></tbody>
+        </table></div>
+      </section>
+
+      <section class="panel">
+        <h2>Academic Sessions</h2>
+        <form id="sessionForm" class="profile-form">
+          <h3>Add Academic Session</h3>
+          <label>Session name<input name="session_name" placeholder="e.g. 2026/2027" required /></label>
+          <label>Term<input name="term" placeholder="e.g. First Term" required /></label>
+          <label class="checkbox-label"><input name="is_current" type="checkbox" /> Current session</label>
+          <button type="submit">Add Session</button>
+        </form>
+        <p id="sessionMessage" class="profile-message" aria-live="polite"></p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Session</th><th>Term</th><th>Current</th></tr></thead>
+          <tbody id="sessionsBody"><tr><td colspan="3" class="muted">No sessions loaded.</td></tr></tbody>
+        </table></div>
+      </section>
+
+      <section class="panel">
+        <h2>Assessments</h2>
+        <form id="assessmentForm" class="profile-form">
+          <h3>Create Assessment</h3>
+          <label>Class<select name="class_id" id="assessmentClass" required></select></label>
+          <label>Subject<select name="subject_id" id="assessmentSubject" required></select></label>
+          <label>Session<select name="session_id" id="assessmentSession" required></select></label>
+          <label>Created by<select name="created_by_staff_id" id="assessmentStaff" required></select></label>
+          <label>Title<input name="title" required /></label>
+          <label>Type
+            <select name="type" required>
+              <option value="">Select type</option><option value="ca">CA</option><option value="test">Test</option><option value="exam">Exam</option>
+            </select>
+          </label>
+          <label>Maximum score<input name="max_score" type="number" min="0.01" step="0.01" required /></label>
+          <button type="submit">Create Assessment</button>
+        </form>
+        <p id="assessmentMessage" class="profile-message" aria-live="polite"></p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Title</th><th>Class</th><th>Subject</th><th>Session</th><th>Type</th><th>Max score</th></tr></thead>
+          <tbody id="assessmentsBody"><tr><td colspan="6" class="muted">No assessments loaded.</td></tr></tbody>
+        </table></div>
+      </section>
+
+      <section class="panel">
+        <h2>Record Student Score</h2>
+        <form id="scoreForm" class="profile-form">
+          <h3>Score Entry</h3>
+          <label>Assessment<select name="assessment_id" id="scoreAssessment" required></select></label>
+          <label>Student<select name="student_id" id="scoreStudent" required></select></label>
+          <label>Recorded by<select name="recorded_by_staff_id" id="scoreStaff" required></select></label>
+          <label>Score<input name="score" type="number" min="0" step="0.01" required /></label>
+          <label>Remark<input name="remark" /></label>
+          <button type="submit">Save Score</button>
+        </form>
+        <p id="scoreMessage" class="profile-message" aria-live="polite"></p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Student</th><th>Assessment</th><th>Score</th><th>Out of</th><th>Remark</th></tr></thead>
+          <tbody id="scoresBody"><tr><td colspan="5" class="muted">No scores loaded.</td></tr></tbody>
+        </table></div>
+      </section>
+
+      <section class="panel">
+        <h2>Student Results</h2>
+        <form id="resultsForm" class="profile-form">
+          <label>Student<select name="student_id" id="resultsStudent" required></select></label>
+          <label>Session (optional)<select name="session_id" id="resultsSession"></select></label>
+          <button type="submit">View Results</button>
+        </form>
+        <p id="resultsSummary" class="results-summary" aria-live="polite"></p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Session</th><th>Subject</th><th>Assessment</th><th>Score</th><th>Percent</th><th>Remark</th></tr></thead>
+          <tbody id="resultsBody"><tr><td colspan="6" class="muted">Select a student to view results.</td></tr></tbody>
+        </table></div>
+      </section>
+
+      <section class="panel">
+        <h2>Question Bank</h2>
+        <form id="questionForm" class="profile-form">
+          <h3>Add Question</h3>
+          <label>Class<select name="class_id" id="questionClass" required></select></label>
+          <label>Subject<select name="subject_id" id="questionSubject" required></select></label>
+          <label>Session<select name="session_id" id="questionSession" required></select></label>
+          <label>Created by<select name="created_by_staff_id" id="questionStaff" required></select></label>
+          <label>Assessment type
+            <select name="assessment_type" required>
+              <option value="">Select type</option><option value="ca">CA</option><option value="test">Test</option><option value="exam">Exam</option>
+            </select>
+          </label>
+          <label>Question<textarea name="question_text" required></textarea></label>
+          <label>Options JSON<textarea name="options_json" placeholder='["Option A", "Option B"]'></textarea></label>
+          <label>Correct answer<input name="correct_answer" required /></label>
+          <button type="submit">Add Question</button>
+        </form>
+        <p id="questionMessage" class="profile-message" aria-live="polite"></p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Question</th><th>Class</th><th>Subject</th><th>Type</th><th>Options</th><th>Answer</th></tr></thead>
+          <tbody id="questionsBody"><tr><td colspan="6" class="muted">No questions loaded.</td></tr></tbody>
+        </table></div>
       </section>
     </section>
   </main>

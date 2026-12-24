@@ -915,6 +915,336 @@ app.patch("/api/dashboard/staff", async (req, res) => {
   }
 });
 
+const ASSESSMENT_TYPES = new Set(["ca", "test", "exam"]);
+
+function handleAcademicError(res, error, action) {
+  if (error.code === "23505") return res.status(409).json({ error: "Duplicate academic record" });
+  if (error.code === "23503") return res.status(400).json({ error: "A referenced academic record does not exist" });
+  if (error.code === "23514" || error.code === "22P02") return res.status(400).json({ error: "Academic record validation failed" });
+  console.error(`${action} failed`, { code: error.code || "unknown" });
+  return res.status(500).json({ error: action });
+}
+
+function requiredAcademicId(value) {
+  const parsed = optionalProfileId(value);
+  return parsed.valid && parsed.value !== null ? parsed.value : null;
+}
+
+function validAcademicScore(value) {
+  if (value === undefined || value === null || String(value).trim() === "") return null;
+  const score = Number(value);
+  return Number.isFinite(score) ? score : null;
+}
+
+app.get("/api/dashboard/subjects", async (req, res) => {
+  try {
+    const { rows } = await pool.query("SELECT id, name, code, created_at FROM subjects ORDER BY name, code");
+    return res.json({ subjects: rows });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load subjects");
+  }
+});
+
+app.post("/api/dashboard/subjects", async (req, res) => {
+  const body = req.body;
+  if (!isObjectBody(body) || hasUnexpectedFields(body, new Set(["name", "code"]))) {
+    return res.status(400).json({ error: "Invalid subject fields" });
+  }
+  const name = requiredProfileText(body.name);
+  const code = requiredProfileText(body.code);
+  if (!name || !code) return res.status(400).json({ error: "Subject name and code are required" });
+
+  try {
+    const { rows } = await pool.query(
+      "INSERT INTO subjects (name, code) VALUES ($1, $2) RETURNING id, name, code, created_at",
+      [name, code]
+    );
+    return res.status(201).json({ subject: rows[0] });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to create subject");
+  }
+});
+
+app.get("/api/dashboard/sessions", async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      "SELECT id, session_name, term, is_current, created_at FROM academic_sessions ORDER BY is_current DESC, created_at DESC"
+    );
+    return res.json({ sessions: rows });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load academic sessions");
+  }
+});
+
+app.post("/api/dashboard/sessions", async (req, res) => {
+  const body = req.body;
+  if (!isObjectBody(body) || hasUnexpectedFields(body, new Set(["session_name", "term", "is_current"]))) {
+    return res.status(400).json({ error: "Invalid academic session fields" });
+  }
+  const sessionName = requiredProfileText(body.session_name);
+  const term = requiredProfileText(body.term);
+  const isCurrent = body.is_current === undefined ? false : body.is_current;
+  if (!sessionName || !term || typeof isCurrent !== "boolean") {
+    return res.status(400).json({ error: "Session name and term are required; is_current must be boolean" });
+  }
+
+  try {
+    const { rows } = await pool.query(
+      `INSERT INTO academic_sessions (session_name, term, is_current)
+       VALUES ($1, $2, $3)
+       RETURNING id, session_name, term, is_current, created_at`,
+      [sessionName, term, isCurrent]
+    );
+    return res.status(201).json({ session: rows[0] });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to create academic session");
+  }
+});
+
+app.get("/api/dashboard/assessments", async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT a.id, a.class_id, c.name AS class_name, a.subject_id, sub.name AS subject_name,
+              a.session_id, ses.session_name, ses.term, a.created_by_staff_id,
+              a.title, a.type, a.max_score, a.created_at
+       FROM assessments a
+       JOIN classes c ON c.id = a.class_id
+       JOIN subjects sub ON sub.id = a.subject_id
+       JOIN academic_sessions ses ON ses.id = a.session_id
+       ORDER BY a.created_at DESC, a.id DESC`
+    );
+    return res.json({ assessments: rows });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load assessments");
+  }
+});
+
+app.post("/api/dashboard/assessments", async (req, res) => {
+  const body = req.body;
+  const fields = new Set(["class_id", "subject_id", "session_id", "created_by_staff_id", "title", "type", "max_score"]);
+  if (!isObjectBody(body) || hasUnexpectedFields(body, fields)) {
+    return res.status(400).json({ error: "Invalid assessment fields" });
+  }
+  const classId = requiredAcademicId(body.class_id);
+  const subjectId = requiredAcademicId(body.subject_id);
+  const sessionId = requiredAcademicId(body.session_id);
+  const createdByStaffId = requiredAcademicId(body.created_by_staff_id);
+  const title = requiredProfileText(body.title);
+  const type = requiredProfileText(body.type);
+  const maxScore = validAcademicScore(body.max_score);
+  if (
+    !classId || !subjectId || !sessionId || !createdByStaffId ||
+    !title || !ASSESSMENT_TYPES.has(type) || maxScore === null || maxScore <= 0
+  ) {
+    return res.status(400).json({ error: "Assessment references, title, type, and positive max_score are required" });
+  }
+
+  try {
+    const { rows } = await pool.query(
+      `INSERT INTO assessments
+        (class_id, subject_id, session_id, created_by_staff_id, title, type, max_score)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *`,
+      [classId, subjectId, sessionId, createdByStaffId, title, type, maxScore]
+    );
+    return res.status(201).json({ assessment: rows[0] });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to create assessment");
+  }
+});
+
+app.get("/api/dashboard/scores", async (req, res) => {
+  const conditions = [];
+  const values = [];
+  for (const [parameter, column] of [["assessment_id", "ss.assessment_id"], ["student_id", "ss.student_id"]]) {
+    if (req.query[parameter] === undefined) continue;
+    const id = requiredAcademicId(req.query[parameter]);
+    if (!id) return res.status(400).json({ error: `${parameter} must be a positive id` });
+    values.push(id);
+    conditions.push(`${column} = $${values.length}`);
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+  try {
+    const { rows } = await pool.query(
+      `SELECT ss.*, st.admission_number, st.first_name, st.last_name,
+              a.title AS assessment_title, a.type AS assessment_type, a.max_score
+       FROM student_scores ss
+       JOIN students st ON st.id = ss.student_id
+       JOIN assessments a ON a.id = ss.assessment_id
+       ${where}
+       ORDER BY ss.created_at DESC, ss.id DESC`,
+      values
+    );
+    return res.json({ scores: rows });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load scores");
+  }
+});
+
+app.post("/api/dashboard/scores", async (req, res) => {
+  const body = req.body;
+  const fields = new Set(["assessment_id", "student_id", "score", "remark", "recorded_by_staff_id"]);
+  if (!isObjectBody(body) || hasUnexpectedFields(body, fields)) {
+    return res.status(400).json({ error: "Invalid score fields" });
+  }
+  const assessmentId = requiredAcademicId(body.assessment_id);
+  const studentId = requiredAcademicId(body.student_id);
+  const recordedByStaffId = requiredAcademicId(body.recorded_by_staff_id);
+  const score = validAcademicScore(body.score);
+  const remark = optionalProfileText(body.remark);
+  if (
+    !assessmentId || !studentId || !recordedByStaffId ||
+    score === null || score < 0 || !remark.valid
+  ) {
+    return res.status(400).json({ error: "Assessment, student, staff, and a non-negative score are required" });
+  }
+
+  try {
+    const [assessmentResult, studentResult] = await Promise.all([
+      pool.query("SELECT id, class_id, max_score FROM assessments WHERE id = $1", [assessmentId]),
+      pool.query("SELECT id, current_class_id FROM students WHERE id = $1", [studentId]),
+    ]);
+    if (!assessmentResult.rows.length) return res.status(404).json({ error: "Assessment not found" });
+    if (!studentResult.rows.length) return res.status(404).json({ error: "Student not found" });
+    const assessment = assessmentResult.rows[0];
+    const student = studentResult.rows[0];
+    if (Number(student.current_class_id) !== Number(assessment.class_id)) {
+      return res.status(400).json({ error: "Student is not assigned to the assessment class" });
+    }
+    if (score > Number(assessment.max_score)) {
+      return res.status(400).json({ error: "Score cannot exceed the assessment max_score" });
+    }
+
+    const { rows } = await pool.query(
+      `INSERT INTO student_scores (assessment_id, student_id, score, remark, recorded_by_staff_id)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (assessment_id, student_id)
+       DO UPDATE SET score = EXCLUDED.score,
+                     remark = EXCLUDED.remark,
+                     recorded_by_staff_id = EXCLUDED.recorded_by_staff_id,
+                     updated_at = NOW()
+       RETURNING *`,
+      [assessmentId, studentId, score, remark.value, recordedByStaffId]
+    );
+    return res.status(200).json({ score: rows[0] });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to record score");
+  }
+});
+
+app.get("/api/dashboard/students/:id/results", async (req, res) => {
+  const studentId = requiredAcademicId(req.params.id);
+  if (!studentId) return res.status(400).json({ error: "Invalid student id" });
+  let sessionId = null;
+  if (req.query.session_id !== undefined) {
+    sessionId = requiredAcademicId(req.query.session_id);
+    if (!sessionId) return res.status(400).json({ error: "session_id must be a positive id" });
+  }
+
+  try {
+    const studentResult = await pool.query(
+      "SELECT id, admission_number, first_name, last_name, current_class_id FROM students WHERE id = $1",
+      [studentId]
+    );
+    if (!studentResult.rows.length) return res.status(404).json({ error: "Student not found" });
+    const values = [studentId];
+    const sessionCondition = sessionId ? " AND a.session_id = $2" : "";
+    if (sessionId) values.push(sessionId);
+    const { rows } = await pool.query(
+      `SELECT ss.id AS student_score_id, ss.assessment_id, a.title AS assessment_title,
+              a.type AS assessment_type, a.max_score, ss.score, ss.remark, ss.created_at,
+              sub.id AS subject_id, sub.name AS subject_name, sub.code AS subject_code,
+              ses.id AS session_id, ses.session_name, ses.term
+       FROM student_scores ss
+       JOIN assessments a ON a.id = ss.assessment_id
+       JOIN subjects sub ON sub.id = a.subject_id
+       JOIN academic_sessions ses ON ses.id = a.session_id
+       WHERE ss.student_id = $1${sessionCondition}
+       ORDER BY ses.created_at DESC, sub.name, a.created_at, a.id`,
+      values
+    );
+    let totalScore = 0;
+    let totalMaxScore = 0;
+    const results = rows.map((row) => {
+      const score = Number(row.score);
+      const maxScore = Number(row.max_score);
+      totalScore += score;
+      totalMaxScore += maxScore;
+      return {
+        ...row,
+        percentage: Number(((score / maxScore) * 100).toFixed(2)),
+      };
+    });
+    return res.json({
+      student: studentResult.rows[0],
+      results,
+      summary: {
+        assessment_count: results.length,
+        total_score: Number(totalScore.toFixed(2)),
+        total_max_score: Number(totalMaxScore.toFixed(2)),
+        percentage: totalMaxScore ? Number(((totalScore / totalMaxScore) * 100).toFixed(2)) : 0,
+      },
+    });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load student results");
+  }
+});
+
+app.get("/api/dashboard/questions", async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT q.*, c.name AS class_name, sub.name AS subject_name, ses.session_name, ses.term
+       FROM question_bank q
+       JOIN classes c ON c.id = q.class_id
+       JOIN subjects sub ON sub.id = q.subject_id
+       JOIN academic_sessions ses ON ses.id = q.session_id
+       ORDER BY q.created_at DESC, q.id DESC`
+    );
+    return res.json({ questions: rows });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load questions");
+  }
+});
+
+app.post("/api/dashboard/questions", async (req, res) => {
+  const body = req.body;
+  const fields = new Set([
+    "class_id", "subject_id", "session_id", "assessment_type",
+    "question_text", "options_json", "correct_answer", "created_by_staff_id",
+  ]);
+  if (!isObjectBody(body) || hasUnexpectedFields(body, fields)) {
+    return res.status(400).json({ error: "Invalid question fields" });
+  }
+  const classId = requiredAcademicId(body.class_id);
+  const subjectId = requiredAcademicId(body.subject_id);
+  const sessionId = requiredAcademicId(body.session_id);
+  const createdByStaffId = requiredAcademicId(body.created_by_staff_id);
+  const assessmentType = requiredProfileText(body.assessment_type);
+  const questionText = requiredProfileText(body.question_text);
+  const correctAnswer = requiredProfileText(body.correct_answer);
+  const options = body.options_json === undefined ? [] : body.options_json;
+  if (
+    !classId || !subjectId || !sessionId || !createdByStaffId ||
+    !ASSESSMENT_TYPES.has(assessmentType) || !questionText || !correctAnswer ||
+    !Array.isArray(options) || !options.every((option) => typeof option === "string" && option.trim())
+  ) {
+    return res.status(400).json({ error: "Question references, type, text, answer, and valid options are required" });
+  }
+
+  try {
+    const { rows } = await pool.query(
+      `INSERT INTO question_bank
+        (class_id, subject_id, session_id, assessment_type, question_text, options_json, correct_answer, created_by_staff_id)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+       RETURNING *`,
+      [classId, subjectId, sessionId, assessmentType, questionText, JSON.stringify(options), correctAnswer, createdByStaffId]
+    );
+    return res.status(201).json({ question: rows[0] });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to create question");
+  }
+});
+
 app.get("/api/dashboard/events", (req, res) => {
   res.set({
     "Content-Type": "text/event-stream",
