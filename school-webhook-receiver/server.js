@@ -4,6 +4,10 @@ const { Pool } = require("pg");
 const path = require("path");
 require("dotenv").config();
 const { dispatchReceiptsForTicket } = require("./receipt-dispatch");
+const { createAuth } = require("./auth");
+const { registerSchoolRoutes } = require("./schools");
+const { registerLedgerRoutes } = require("./ledger");
+const { sslFor } = require("./db-ssl");
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -20,14 +24,9 @@ if (!DATABASE_URL) {
   process.exit(1);
 }
 
-const isHostedPostgres =
-  DATABASE_URL.includes("render.com") ||
-  DATABASE_URL.includes("sslmode=require") ||
-  process.env.NODE_ENV === "production";
-
 const pool = new Pool({
   connectionString: DATABASE_URL,
-  ssl: isHostedPostgres ? { rejectUnauthorized: false } : false,
+  ssl: sslFor(DATABASE_URL),
 });
 
 const app = express();
@@ -78,15 +77,15 @@ function timingSafeEqualText(provided, expected) {
   return crypto.timingSafeEqual(providedBytes, expectedBytes);
 }
 
-function computeSignature(rawBody, algorithm, timestampStr = "") {
+function computeSignature(secret, rawBody, algorithm, timestampStr = "") {
   const signedInput = timestampStr
     ? Buffer.concat([Buffer.from(`${timestampStr}.`, "utf8"), rawBody])
     : rawBody;
-  return crypto.createHmac(algorithm, WEBHOOK_SECRET).update(signedInput).digest("hex");
+  return crypto.createHmac(algorithm, secret).update(signedInput).digest("hex");
 }
 
-function verifyMoniepointRequest(req, rawBody) {
-  if (!WEBHOOK_SECRET || WEBHOOK_SECRET === "replace_with_your_moniepoint_webhook_secret") {
+function verifyMoniepointRequest(req, rawBody, secret = WEBHOOK_SECRET) {
+  if (!secret || secret === "replace_with_your_moniepoint_webhook_secret") {
     return { ok: false, header: "monnify-signature", format: "hmac-sha512-raw-body", reason: "secret-not-configured" };
   }
 
@@ -107,7 +106,7 @@ function verifyMoniepointRequest(req, rawBody) {
     // No age check here: Moniepoint retries failed deliveries with backoff and the timestamp is the
     // creation time, so a strict window would reject legitimate retries. Idempotency covers replays.
     const signedInput = Buffer.concat([Buffer.from(`${webhookId}__${webhookTimestamp}__`, "utf8"), rawBody]);
-    const expected = crypto.createHmac("sha256", WEBHOOK_SECRET).update(signedInput).digest("base64");
+    const expected = crypto.createHmac("sha256", secret).update(signedInput).digest("base64");
     return timingSafeEqualText(moniepointSignature.trim(), expected)
       ? { ok: true, header: "moniepoint-webhook-signature", format, webhookId }
       : { ok: false, header: "moniepoint-webhook-signature", format, reason: "signature-mismatch" };
@@ -116,7 +115,7 @@ function verifyMoniepointRequest(req, rawBody) {
   const monnifySignature = req.header("monnify-signature") || "";
   if (monnifySignature) {
     const format = "hmac-sha512-raw-body";
-    const expected = computeSignature(rawBody, "sha512");
+    const expected = computeSignature(secret, rawBody, "sha512");
     return timingSafeEqualHex(monnifySignature, expected)
       ? { ok: true, header: "monnify-signature", format }
       : { ok: false, header: "monnify-signature", format, reason: "signature-mismatch" };
@@ -156,8 +155,8 @@ function verifyMoniepointRequest(req, rawBody) {
     return { ok: false, header: signatureHeaderName, format: "timestamped-hmac-sha256", reason: "timestamp-stale" };
   }
 
-  const expectedWithTs = computeSignature(rawBody, "sha256", String(tsHeader).trim());
-  const expectedRawOnly = computeSignature(rawBody, "sha256");
+  const expectedWithTs = computeSignature(secret, rawBody, "sha256", String(tsHeader).trim());
+  const expectedRawOnly = computeSignature(secret, rawBody, "sha256");
 
   if (timingSafeEqualHex(signature, expectedWithTs)) {
     return { ok: true, header: signatureHeaderName, format: "timestamped-hmac-sha256" };
@@ -212,11 +211,11 @@ function isPosSuccess(eventData) {
 // DIAGNOSTIC ONLY - never used to authorise a request. When a signature is rejected, this tries the
 // common signing schemes with our secret and reports which (if any) matches, so a wrong scheme can be
 // told apart from a wrong secret. It returns labels only, never the secret or the signature.
-function diagnoseSignature(req, rawBody) {
+function diagnoseSignature(req, rawBody, secret = WEBHOOK_SECRET) {
   const names = ["moniepoint-webhook-signature", "monnify-signature", "x-moniepoint-signature", "x-signature", "signature"];
   const headerName = names.find((n) => req.header(n));
   if (!headerName) return "no-signature-header-sent";
-  if (!WEBHOOK_SECRET || !Buffer.isBuffer(rawBody)) return "secret-or-body-unavailable";
+  if (!secret || !Buffer.isBuffer(rawBody)) return "secret-or-body-unavailable";
 
   const provided = req.header(headerName).trim().replace(/^sha(?:256|512)=/i, "");
   const id = req.header("moniepoint-webhook-id") || "";
@@ -236,13 +235,13 @@ function diagnoseSignature(req, rawBody) {
   for (const algo of ["sha256", "sha512"]) {
     for (const enc of ["hex", "base64"]) {
       for (const [label, input] of Object.entries(inputs)) {
-        const digest = crypto.createHmac(algo, WEBHOOK_SECRET).update(input).digest(enc);
+        const digest = crypto.createHmac(algo, secret).update(input).digest(enc);
         const same = enc === "hex" ? digest === provided.toLowerCase() : digest === provided;
         if (same) return `header=${headerName}; matches ${algo}-${enc} over ${label}`;
       }
     }
   }
-  return `header=${headerName}; no known scheme matched (the secret in .env is probably not the one that signed this request)`;
+  return `header=${headerName}; no known scheme matched (the secret set for this school is probably not the one that signed this request)`;
 }
 
 // Records every request that reaches the webhook URL BEFORE any decision is made, so a delivery can
@@ -365,6 +364,12 @@ function isLocalHost(host) {
   return new Set(["localhost", "127.0.0.1", "[::1]"]).has(normalizeHost(host));
 }
 
+// Render sets RENDER_EXTERNAL_HOSTNAME; DEFAULT_SCHOOL_HOSTS adds any other address of the first school.
+function defaultSchoolHosts() {
+  return new Set(`${process.env.DEFAULT_SCHOOL_HOSTS || ""},${process.env.RENDER_EXTERNAL_HOSTNAME || ""}`
+    .split(",").map(normalizeHost).filter(Boolean));
+}
+
 function parseSchoolSlug(host) {
   const hostname = normalizeHost(host);
   if (!hostname) return null;
@@ -374,6 +379,7 @@ function parseSchoolSlug(host) {
     return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(slug) ? slug : null;
   }
   if (process.env.NODE_ENV !== "production" && isLocalHost(hostname)) return "default";
+  if (defaultSchoolHosts().has(hostname)) return "default";
   return null;
 }
 
@@ -407,13 +413,14 @@ async function resolveSchoolTenant(req, res, next) {
 
   try {
     const { rows } = await pool.query(
-      "SELECT id, slug, name, admin_api_key_hash FROM schools WHERE slug = $1 AND status = 'active'",
+      "SELECT id, slug, name, admin_api_key_hash, webhook_secret FROM schools WHERE slug = $1 AND status = 'active'",
       [slug]
     );
     if (!rows.length) return res.status(404).json({ error: "School tenant not found" });
     req.schoolId = rows[0].id;
     req.schoolName = rows[0].name;
     req.schoolAdminApiKeyHash = rows[0].admin_api_key_hash;
+    req.schoolWebhookSecret = rows[0].webhook_secret || "";
     return next();
   } catch (err) {
     console.error("School tenant resolution failed", { code: err.code || "unknown" });
@@ -571,8 +578,10 @@ app.post(
       }
 
       const rawBody = req.body;
-      const check = verifyMoniepointRequest(req, rawBody);
-      const diagnosis = check.ok ? null : diagnoseSignature(req, rawBody);
+      // A school uses its own secret. Only the default school falls back to the server-wide one.
+      const secret = req.schoolWebhookSecret || (req.schoolSlug === "default" ? WEBHOOK_SECRET : "");
+      const check = verifyMoniepointRequest(req, rawBody, secret);
+      const diagnosis = check.ok ? null : diagnoseSignature(req, rawBody, secret);
       await captureInbound(req, rawBody, check, diagnosis);
       if (!check.ok) {
         console.warn("Webhook authentication rejected", {
@@ -724,8 +733,25 @@ app.post(
 // JSON middleware for any non-webhook routes
 app.use(express.json());
 
-// Resolve each host tenant before checking its school-specific admin key.
-app.use("/api/dashboard", resolveSchoolTenant, requireAdminKey);
+const auth = createAuth({ pool, requireAdminKey });
+
+// Sign-in routes sit before the dashboard guard.
+app.post("/api/auth/login", resolveSchoolTenant, auth.login);
+app.post("/api/auth/logout", resolveSchoolTenant, auth.logout);
+app.get("/api/auth/me", resolveSchoolTenant, (req, res, next) => {
+  if (!req.header("x-session-token")) {
+    return requireAdminKey(req, res, () => res.json({ actor: { role: "owner", staffId: null, name: "Admin key" }, school: req.schoolName }));
+  }
+  req.originalUrl = "/api/dashboard/school";
+  return auth.requireAuth(req, res, () => res.json({ actor: req.actor, school: req.schoolName }));
+});
+
+registerSchoolRoutes(app, { pool, requirePlatformAdminKey });
+
+// Resolve each host tenant, then check the admin key or staff session and role.
+app.use("/api/dashboard", resolveSchoolTenant, auth.requireAuth);
+app.post("/api/dashboard/staff/:id/password", auth.setPassword);
+registerLedgerRoutes(app, { pool });
 
 const STAFF_ROLES = new Set(["owner", "admin", "bursar", "storekeeper", "teacher"]);
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -974,11 +1000,14 @@ app.get("/api/dashboard/students/:id", async (req, res) => {
 app.get("/api/dashboard/staff", async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at
+      `SELECT id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at,
+              (password_hash IS NOT NULL) AS has_login
        FROM staff WHERE school_id = ${tenantIdSql(req)}
        ORDER BY last_name, first_name, staff_code`
     );
-    return res.json({ staff: rows });
+    // Only owners and admins see everyone's contact details.
+    const seesAll = ["owner", "admin"].includes(req.actor.role);
+    return res.json({ staff: seesAll ? rows : rows.filter((row) => String(row.id) === String(req.actor.staffId)) });
   } catch (err) {
     return handleProfileWriteError(res, err, "Failed to load staff");
   }
@@ -1002,6 +1031,10 @@ app.post("/api/dashboard/staff", async (req, res) => {
     !email.valid || !validOptionalEmail(email.value) || !phone.valid || !status
   ) {
     return res.status(400).json({ error: "Staff code, first name, last name, and a valid role are required; check optional fields" });
+  }
+
+  if (req.actor.role !== "owner" && role === "owner") {
+    return res.status(403).json({ error: "Only an owner can add an owner", code: "role_forbidden" });
   }
 
   try {
@@ -1048,11 +1081,17 @@ app.patch("/api/dashboard/staff", async (req, res) => {
   }
   if (!updates.length) return res.status(400).json({ error: "At least one staff field must be provided" });
   values.push(id.value);
+  // An admin may not promote anyone to owner, or change an owner.
+  let ownerGuard = "";
+  if (req.actor.role !== "owner") {
+    if (body.role === "owner") return res.status(403).json({ error: "Only an owner can make an owner", code: "role_forbidden" });
+    ownerGuard = " AND role <> 'owner'";
+  }
 
   try {
     const { rows } = await pool.query(
       `UPDATE staff SET ${updates.join(", ")}, updated_at = NOW()
-       WHERE id = $${values.length} AND school_id = ${tenantIdSql(req)}
+       WHERE id = $${values.length} AND school_id = ${tenantIdSql(req)}${ownerGuard}
        RETURNING id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at`,
       values
     );
@@ -1957,7 +1996,7 @@ async function requireTicket(req, res, next) {
 
 // Dashboard receipt mutations use the same admin credential as the read-only dashboard APIs.
 app.use("/api/tickets", resolveSchoolTenant);
-app.post("/api/tickets/:reference/details", requireAdminKey, async (req, res) => {
+app.post("/api/tickets/:reference/details", auth.requireAuth, async (req, res) => {
   try {
     await requireTicket(req, res, async (reference) => {
       const details = req.body || {};
@@ -1995,7 +2034,7 @@ app.post("/api/tickets/:reference/details", requireAdminKey, async (req, res) =>
   }
 });
 
-app.post("/api/tickets/:reference/issue", requireAdminKey, async (req, res) => {
+app.post("/api/tickets/:reference/issue", auth.requireAuth, async (req, res) => {
   try {
     await requireTicket(req, res, async (reference) => {
       await pool.query(
@@ -2063,8 +2102,18 @@ app.get("/admin/webhook-capture", requirePlatformAdminKey, async (req, res) => {
   }
 });
 
-// Serve the root frontend files (index.html, styles.css, script.js)
-app.use(express.static(path.join(__dirname, "..")));
+// Serve only the listed frontend files. Never serve the repository folder itself.
+const FRONTEND_DIR = path.join(__dirname, "..");
+for (const [route, file] of [
+  ["/", "index.html"],
+  ["/index.html", "index.html"],
+  ["/script.js", "script.js"],
+  ["/styles.css", "styles.css"],
+  ["/platform", "platform.html"],
+  ["/platform.js", "platform.js"],
+]) {
+  app.get(route, (req, res) => res.sendFile(path.join(FRONTEND_DIR, file)));
+}
 
 // Read-only ledger endpoint for the dashboard
 app.get("/api/dashboard/tickets", async (req, res) => {

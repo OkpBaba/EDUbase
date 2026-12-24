@@ -293,3 +293,8 @@ button.small { padding: 0.38rem 0.65rem; font-size: 0.8rem; }
     background: #f3f4f6;
   }
 }
+.issue-qty { min-width: 0; width: 6rem; }
+.modal-card input { min-width: 0; }
+#ledgerForm select { max-width: 100%; }
+#actorBadge:empty { display: none; }
+body[data-role="storekeeper"] [data-receipt], body[data-role="storekeeper"] [data-resend-receipt] { display: none; }

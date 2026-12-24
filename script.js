@@ -2,60 +2,112 @@ const ISSUED_KEY = "edubase_issued_refs_v1";
 const DETAILS_KEY = "edubase_receipt_details_v1";
 let allTickets = [];
 let activeRef = null;
-// Keep the admin credential in page memory only; never persist it or place it in a URL.
+// Credentials stay in page memory only; never persist them or place them in a URL.
 let adminKey = "";
+let sessionToken = "";
+let currentRole = "";
 let adminKeyPrompt = null;
 let resolveAdminKeyPrompt = null;
 let dashboardPollingTimer = null;
 
-function requestAdminKey(message) {
+function requestSignIn(message) {
   const modal = document.getElementById("adminAuthModal");
-  const input = document.getElementById("adminKeyInput");
   if (message) document.getElementById("adminAuthMessage").textContent = message;
   if (adminKeyPrompt) return adminKeyPrompt;
 
   modal.classList.remove("hidden");
-  input.focus();
+  document.getElementById("staffCodeInput").focus();
   adminKeyPrompt = new Promise((resolve) => {
     resolveAdminKeyPrompt = resolve;
   });
   return adminKeyPrompt;
 }
 
-document.getElementById("adminAuthForm").addEventListener("submit", (event) => {
+const credentialHeaders = () => (sessionToken ? { "x-session-token": sessionToken } : { "x-admin-key": adminKey });
+
+document.getElementById("adminAuthForm").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const input = document.getElementById("adminKeyInput");
-  const enteredKey = input.value.trim();
-  if (!enteredKey) {
-    document.getElementById("adminAuthMessage").textContent = "Enter an admin key to continue.";
+  const message = document.getElementById("adminAuthMessage");
+  const code = document.getElementById("staffCodeInput").value.trim();
+  const password = document.getElementById("staffPasswordInput").value;
+  const key = document.getElementById("adminKeyInput").value.trim();
+  if (!key && !(code && password)) {
+    message.textContent = "Enter your staff code and password, or an admin key.";
     return;
   }
-
-  adminKey = enteredKey;
-  input.value = "";
-  document.getElementById("adminAuthMessage").textContent = "";
-  document.getElementById("adminAuthModal").classList.add("hidden");
-  const resolve = resolveAdminKeyPrompt;
-  adminKeyPrompt = null;
-  resolveAdminKeyPrompt = null;
-  resolve(enteredKey);
+  try {
+    let actor;
+    if (key) {
+      const response = await fetch("/api/auth/me", { headers: { "x-admin-key": key } });
+      if (!response.ok) throw new Error("Admin key rejected.");
+      actor = (await response.json()).actor;
+      adminKey = key;
+    } else {
+      const response = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ staff_code: code, password }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Could not sign in.");
+      sessionToken = result.token;
+      actor = result.actor;
+    }
+    event.target.reset();
+    message.textContent = "";
+    document.getElementById("adminAuthModal").classList.add("hidden");
+    applyRole(actor);
+    const resolve = resolveAdminKeyPrompt;
+    adminKeyPrompt = null;
+    resolveAdminKeyPrompt = null;
+    resolve();
+  } catch (err) {
+    message.textContent = err.message;
+  }
 });
 
-document.getElementById("adminKeyBtn").addEventListener("click", () => {
-  adminKey = "";
-  requestAdminKey("Enter the admin key for this page.");
+// The server enforces permissions; this only hides what a role cannot use.
+const ROLE_TABS = {
+  bursar: ["paymentsView", "studentsView", "ledgerView", "reportsView"],
+  storekeeper: ["paymentsView", "ledgerView"],
+  teacher: ["academicsView"],
+};
+
+function applyRole(actor) {
+  currentRole = actor.role;
+  document.body.dataset.role = actor.role;
+  document.getElementById("actorBadge").textContent = `${actor.name} · ${actor.role}`;
+  const allowed = ROLE_TABS[actor.role];
+  document.querySelectorAll(".dashboard-tab").forEach((tab) => {
+    tab.classList.toggle("hidden", Boolean(allowed) && !allowed.includes(tab.dataset.view));
+  });
+  document.querySelectorAll("[data-roles]").forEach((node) => {
+    node.classList.toggle("hidden", !node.dataset.roles.split(" ").includes(actor.role));
+  });
+  if (actor.role === "teacher") document.querySelector('[data-view="academicsView"]').click();
+}
+
+// Signing out reloads the page so nothing from the previous user stays on screen.
+document.getElementById("adminKeyBtn").addEventListener("click", async () => {
+  if (sessionToken) await fetch("/api/auth/logout", { method: "POST", headers: credentialHeaders() }).catch(() => {});
+  window.location.reload();
 });
 
 async function adminFetch(url, options = {}) {
   while (true) {
-    const key = adminKey || await requestAdminKey();
+    if (!adminKey && !sessionToken) await requestSignIn();
     const headers = new Headers(options.headers || {});
-    headers.set("x-admin-key", key);
+    for (const [name, value] of Object.entries(credentialHeaders())) headers.set(name, value);
     const response = await fetch(url, { ...options, headers });
     if (response.status !== 401 && response.status !== 403) return response;
+    if (response.status === 403) {
+      const body = await response.clone().json().catch(() => ({}));
+      if (body.code === "role_forbidden") return response;
+    }
 
     adminKey = "";
-    await requestAdminKey(`Admin key rejected (HTTP ${response.status}). Try again.`);
+    sessionToken = "";
+    await requestSignIn("Please sign in again.");
   }
 }
 
@@ -81,10 +133,7 @@ async function markIssued(ref) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     await loadTickets();
   } catch (err) {
-    const refs = getIssuedRefs();
-    refs.add(ref);
-    localStorage.setItem(ISSUED_KEY, JSON.stringify([...refs]));
-    render();
+    document.getElementById("receiptActionMessage").textContent = `Could not mark ${ref} as issued: ${err.message}`;
   }
 }
 
@@ -99,9 +148,9 @@ function createItemRow(item = { name: "", qty: "1", amount: "" }) {
   const row = document.createElement("div");
   row.className = "item-row";
   row.innerHTML = `
-    <input type="text" class="item-name" placeholder="Item / fee (e.g. Tuition Term 1)" value="${item.name || ""}" required />
-    <input type="number" class="item-qty" min="1" placeholder="Qty" value="${item.qty || 1}" />
-    <input type="number" class="item-amount" min="0" step="0.01" placeholder="Amount (₦)" value="${item.amount || ""}" />
+    <input type="text" class="item-name" placeholder="Item / fee (e.g. Tuition Term 1)" value="${escapeHtml(item.name)}" required />
+    <input type="number" class="item-qty" min="1" placeholder="Qty" value="${escapeHtml(item.qty || 1)}" />
+    <input type="number" class="item-amount" min="0" step="0.01" placeholder="Amount (₦)" value="${escapeHtml(item.amount)}" />
     <button type="button" class="item-remove" title="Remove item">✕</button>
   `;
   row.querySelector(".item-remove").addEventListener("click", () => {
@@ -215,8 +264,8 @@ function printReceipt(ref, detailsOverride) {
           (it, idx) => `
       <tr>
         <td>${idx + 1}</td>
-        <td>${it.name}</td>
-        <td>${it.qty || "1"}</td>
+        <td>${escapeHtml(it.name)}</td>
+        <td>${escapeHtml(it.qty || "1")}</td>
         <td>${it.amount ? Number(it.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 }) : "—"}</td>
       </tr>`
         )
@@ -256,23 +305,23 @@ function render() {
       const ticketId = /^\d+$/.test(String(t.id)) ? String(t.id) : "";
       return `
       <tr>
-        <td><code>${t.payment_reference}</code></td>
-        <td>${t.payer_name || "—"}</td>
-        <td>${formatMoney(t.amount_paid, t.currency)}</td>
-        <td class="status-ok">${t.status || "PAID_UNISSUED"}</td>
+        <td><code>${escapeHtml(t.payment_reference)}</code></td>
+        <td>${escapeHtml(t.payer_name || "—")}</td>
+        <td>${escapeHtml(formatMoney(t.amount_paid, t.currency))}</td>
+        <td class="status-ok">${escapeHtml(t.status || "PAID_UNISSUED")}</td>
         <td class="${isIssued ? "status-ok" : "status-warn"}">
           ${isIssued ? "ISSUED" : "PENDING ISSUE"}
         </td>
-        <td><span class="receipt-status ${receiptSummary.className}" title="${receiptSummary.title}">${receiptSummary.label}</span></td>
+        <td><span class="receipt-status ${receiptSummary.className}" title="${escapeHtml(receiptSummary.title)}">${receiptSummary.label}</span></td>
         <td>${t.created_at ? new Date(t.created_at).toLocaleString() : "—"}</td>
         <td>
           <div class="action-group">
             ${
               isIssued
                 ? ""
-                : `<button class="secondary small" data-issue="${t.payment_reference}">Mark Issued</button>`
+                : `<button class="secondary small" data-issue="${escapeHtml(t.payment_reference)}">Mark Issued</button>`
             }
-            <button class="small" data-receipt="${t.payment_reference}">Receipt / Print</button>
+            <button class="small" data-receipt="${escapeHtml(t.payment_reference)}">Receipt / Print</button>
             <button class="secondary small" data-resend-receipt="${ticketId}" ${ticketId ? "" : "disabled"}>Resend receipt</button>
           </div>
         </td>
@@ -347,6 +396,7 @@ async function resendReceipt(ticketId, button) {
 }
 
 async function loadDeliveryStatus() {
+  if (currentRole === "teacher") return;
   try {
     const res = await adminFetch("/api/dashboard/deliveries");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -366,6 +416,7 @@ async function loadDeliveryStatus() {
 }
 
 async function loadTickets() {
+  if (currentRole === "teacher") return;
   try {
     const res = await adminFetch("/api/dashboard/tickets");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -514,13 +565,122 @@ async function loadStaff() {
           <td>${escapeHtml(person.role)}</td>
           <td>${escapeHtml(person.email || person.phone || "—")}</td>
           <td>${escapeHtml(person.status)}</td>
+          <td><button type="button" class="secondary small" data-password="${escapeHtml(person.id)}">${person.has_login ? "Reset password" : "Set password"}</button></td>
         </tr>`).join("")
-      : `<tr><td colspan="5" class="muted">No matching staff profiles.</td></tr>`;
+      : `<tr><td colspan="6" class="muted">No matching staff profiles.</td></tr>`;
+    tbody.querySelectorAll("button[data-password]").forEach((button) => {
+      button.addEventListener("click", () => setStaffPassword(button.dataset.password));
+    });
     message.textContent = "";
   } catch (err) {
     message.textContent = `Could not load staff: ${err.message}`;
   }
 }
+
+async function setStaffPassword(id) {
+  const password = window.prompt("New password for this staff member (at least 8 characters):");
+  if (password === null) return;
+  const message = document.getElementById("staffMessage");
+  try {
+    await profileFetch(`/api/dashboard/staff/${encodeURIComponent(id)}/password`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    await loadStaff();
+    message.textContent = "Password saved. They sign in with their staff code.";
+  } catch (err) {
+    message.textContent = `Could not set password: ${err.message}`;
+  }
+}
+
+async function loadLedger() {
+  const message = document.getElementById("storeMessage");
+  try {
+    const canRecord = ["owner", "admin", "bursar"].includes(currentRole);
+    const canIssue = ["owner", "admin", "storekeeper"].includes(currentRole);
+    const { entries } = await profileFetch("/api/dashboard/ledger");
+    if (canRecord) {
+      const [tickets, students] = await Promise.all([
+        profileFetch("/api/dashboard/tickets"),
+        profileFetch("/api/dashboard/students"),
+      ]);
+      populateAcademicSelect("ledgerPayment",
+        (tickets.tickets || []).map((t) => ({ ...t, id: t.payment_reference })),
+        (t) => `${t.payment_reference} — ${t.payer_name || "Unknown payer"} — ${formatMoney(t.amount_paid, t.currency)}`,
+        "Select payment");
+      populateAcademicSelect("ledgerStudent", students.students || [],
+        (x) => `${x.admission_number} — ${x.first_name} ${x.last_name}`, "Select student");
+    }
+    const tbody = document.getElementById("ledgerBody");
+    tbody.innerHTML = entries.length ? entries.map((e) => {
+      const owed = Math.round((Number(e.quantity) - Number(e.issued_quantity)) * 1000) / 1000;
+      const action = owed <= 0 ? '<span class="status-ok">COMPLETE</span>' : canIssue
+        ? `<div class="action-group"><input class="issue-qty" type="number" min="0.001" max="${owed}" step="0.001" value="${owed}" aria-label="Quantity to hand over" /><button type="button" class="small" data-entry="${escapeHtml(e.id)}">Issue</button></div>`
+        : '<span class="status-warn">OWED</span>';
+      return `<tr>
+        <td><code>${escapeHtml(e.payment_reference)}</code></td>
+        <td>${escapeHtml(e.first_name ? `${e.first_name} ${e.last_name}` : "—")}</td>
+        <td>${escapeHtml(e.item_name)}</td>
+        <td>${escapeHtml(Number(e.quantity))}</td>
+        <td>${escapeHtml(formatMoney(e.amount, e.currency))}</td>
+        <td>${escapeHtml(Number(e.issued_quantity))} of ${escapeHtml(Number(e.quantity))}</td>
+        <td>${action}</td>
+      </tr>`;
+    }).join("") : `<tr><td colspan="7" class="muted">No ledger lines yet.</td></tr>`;
+    tbody.querySelectorAll("button[data-entry]").forEach((button) => {
+      button.addEventListener("click", () => issueFromStore(button));
+    });
+    message.textContent = "";
+  } catch (err) {
+    message.textContent = `Could not load the ledger: ${err.message}`;
+  }
+}
+
+async function issueFromStore(button) {
+  const quantity = button.parentElement.querySelector(".issue-qty").value;
+  if (!window.confirm(`Record ${quantity} as handed over? This cannot be undone.`)) return;
+  button.disabled = true;
+  try {
+    await profileFetch("/api/dashboard/store-issuances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ledger_entry_id: Number(button.dataset.entry), quantity: Number(quantity) }),
+    });
+    await loadLedger();
+  } catch (err) {
+    document.getElementById("storeMessage").textContent = `Could not issue: ${err.message}`;
+    button.disabled = false;
+  }
+}
+
+document.getElementById("ledgerForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const message = document.getElementById("ledgerMessage");
+  const value = (id) => document.getElementById(id).value;
+  if (!window.confirm("Ledger lines are permanent. Save this one?")) return;
+  const submit = event.submitter;
+  submit.disabled = true;
+  try {
+    const result = await profileFetch("/api/dashboard/ledger", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        payment_reference: value("ledgerPayment"),
+        student_id: Number(value("ledgerStudent")),
+        items: [{ item_name: value("ledgerItem"), quantity: value("ledgerQty"), unit_amount: value("ledgerPrice") }],
+      }),
+    });
+    document.getElementById("ledgerItem").value = "";
+    document.getElementById("ledgerPrice").value = "";
+    message.textContent = `Saved. ${formatMoney(result.remaining)} of this payment is still unallocated.`;
+    await loadLedger();
+  } catch (err) {
+    message.textContent = `Could not save: ${err.message}`;
+  } finally {
+    submit.disabled = false;
+  }
+});
 
 let academicData = {
   classes: [],
@@ -607,6 +767,13 @@ function refreshAcademicSelects() {
   populateAcademicSelect("scoreStaff", academicData.staff, (item) => `${item.first_name} ${item.last_name} (${item.staff_code})`, "Select staff");
   populateAcademicSelect("scoreStudent", academicData.students, (item) => `${item.admission_number} — ${item.first_name} ${item.last_name}`, "Select student");
   populateAcademicSelect("resultsStudent", academicData.students, (item) => `${item.admission_number} — ${item.first_name} ${item.last_name}`, "Select student");
+  // A teacher's records are always under their own name.
+  if (currentRole === "teacher") {
+    for (const id of ["assessmentStaff", "questionStaff", "scoreStaff"]) {
+      const select = document.getElementById(id);
+      if (select.options.length === 2) select.selectedIndex = 1;
+    }
+  }
   populateAcademicSelect("scoreAssessment", academicData.assessments, (item) => `${item.title} — ${item.subject_name} (${item.max_score})`, "Select assessment");
 }
 
@@ -913,6 +1080,8 @@ document.querySelectorAll(".dashboard-tab").forEach((button) => {
       await Promise.all([loadClasses(), loadStudents()]);
     } else if (button.dataset.view === "staffView") {
       await loadStaff();
+    } else if (button.dataset.view === "ledgerView") {
+      await loadLedger();
     } else if (button.dataset.view === "academicsView") {
       await loadAcademics();
     } else if (button.dataset.view === "reportsView") {
@@ -1013,6 +1182,7 @@ loadTickets();
 loadDeliveryStatus();
 
 async function readDashboardEvents() {
+  if (currentRole === "teacher") return new Promise(() => {});
   const response = await adminFetch("/api/dashboard/events");
   if (!response.ok || !response.body) {
     throw new Error(`Dashboard events returned HTTP ${response.status}`);
