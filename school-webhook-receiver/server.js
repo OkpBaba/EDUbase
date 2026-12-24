@@ -297,9 +297,21 @@ async function captureInbound(req, rawBody, check, diagnosis) {
 }
 
 function requireAdminKey(req, res, next) {
-  const provided = req.header("x-admin-api-key") || req.header("authorization")?.replace(/^Bearer\s+/i, "") || "";
+  const authorization = req.header("authorization") || "";
+  const bearerMatch = authorization.match(/^Bearer\s+(.+)$/i);
+  const adminHeader = req.header("x-admin-key") || req.header("x-admin-api-key") || "";
+  const provided = (
+    adminHeader ||
+    (bearerMatch && bearerMatch[1]) ||
+    ""
+  ).trim();
+
+  if (!provided) {
+    const hasCredential = Boolean(adminHeader.trim() || authorization.trim());
+    return res.status(hasCredential ? 403 : 401).json({ error: hasCredential ? "Forbidden" : "Unauthorized" });
+  }
   if (!ADMIN_API_KEY || !timingSafeEqualText(provided, ADMIN_API_KEY)) {
-    return res.status(401).json({ error: "Unauthorized" });
+    return res.status(403).json({ error: "Forbidden" });
   }
   return next();
 }
@@ -576,6 +588,9 @@ app.post(
 // JSON middleware for any non-webhook routes
 app.use(express.json());
 
+// Protect every dashboard endpoint, including routes registered below this middleware.
+app.use("/api/dashboard", requireAdminKey);
+
 app.get("/api/dashboard/events", (req, res) => {
   res.set({
     "Content-Type": "text/event-stream",
@@ -652,7 +667,8 @@ async function requireTicket(req, res, next) {
   return next(reference);
 }
 
-app.post("/api/tickets/:reference/details", async (req, res) => {
+// Dashboard receipt mutations use the same admin credential as the read-only dashboard APIs.
+app.post("/api/tickets/:reference/details", requireAdminKey, async (req, res) => {
   try {
     await requireTicket(req, res, async (reference) => {
       const details = req.body || {};
@@ -690,7 +706,7 @@ app.post("/api/tickets/:reference/details", async (req, res) => {
   }
 });
 
-app.post("/api/tickets/:reference/issue", async (req, res) => {
+app.post("/api/tickets/:reference/issue", requireAdminKey, async (req, res) => {
   try {
     await requireTicket(req, res, async (reference) => {
       await pool.query(

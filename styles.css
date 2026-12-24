@@ -43,7 +43,7 @@ body {
 .brand h1 { margin: 0; font-size: 1.15rem; letter-spacing: 0.06em; color: var(--gold); }
 .brand p { margin: 0; font-size: 0.82rem; color: var(--muted); }
 
-.actions { display: flex; gap: 0.5rem; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 input, button {
   border-radius: 8px;
   border: 1px solid var(--border);
@@ -114,11 +114,13 @@ button.small { padding: 0.38rem 0.65rem; font-size: 0.8rem; }
   border-radius: 14px;
   padding: 1.25rem;
 }
+.admin-auth-card { max-height: 92vh; overflow-y: auto; }
 .modal-head { display: flex; justify-content: space-between; align-items: center; }
 .modal-head h3 { margin: 0; color: var(--gold); }
 .modal-sub { margin: 0.5rem 0 1rem; font-size: 0.88rem; color: var(--muted); }
 .modal-card form { display: grid; gap: 0.85rem; }
 .modal-card label { display: grid; gap: 0.35rem; font-size: 0.85rem; color: var(--muted); }
+.auth-message { min-height: 1.2em; margin: 0; color: var(--warn); font-size: 0.85rem; }
 .modal-card input, .modal-card textarea {
   width: 100%;
   background: #0c0d10;

@@ -2,6 +2,62 @@ const ISSUED_KEY = "edubase_issued_refs_v1";
 const DETAILS_KEY = "edubase_receipt_details_v1";
 let allTickets = [];
 let activeRef = null;
+// Keep the admin credential in page memory only; never persist it or place it in a URL.
+let adminKey = "";
+let adminKeyPrompt = null;
+let resolveAdminKeyPrompt = null;
+let dashboardPollingTimer = null;
+
+function requestAdminKey(message) {
+  const modal = document.getElementById("adminAuthModal");
+  const input = document.getElementById("adminKeyInput");
+  if (message) document.getElementById("adminAuthMessage").textContent = message;
+  if (adminKeyPrompt) return adminKeyPrompt;
+
+  modal.classList.remove("hidden");
+  input.focus();
+  adminKeyPrompt = new Promise((resolve) => {
+    resolveAdminKeyPrompt = resolve;
+  });
+  return adminKeyPrompt;
+}
+
+document.getElementById("adminAuthForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const input = document.getElementById("adminKeyInput");
+  const enteredKey = input.value.trim();
+  if (!enteredKey) {
+    document.getElementById("adminAuthMessage").textContent = "Enter an admin key to continue.";
+    return;
+  }
+
+  adminKey = enteredKey;
+  input.value = "";
+  document.getElementById("adminAuthMessage").textContent = "";
+  document.getElementById("adminAuthModal").classList.add("hidden");
+  const resolve = resolveAdminKeyPrompt;
+  adminKeyPrompt = null;
+  resolveAdminKeyPrompt = null;
+  resolve(enteredKey);
+});
+
+document.getElementById("adminKeyBtn").addEventListener("click", () => {
+  adminKey = "";
+  requestAdminKey("Enter the admin key for this page.");
+});
+
+async function adminFetch(url, options = {}) {
+  while (true) {
+    const key = adminKey || await requestAdminKey();
+    const headers = new Headers(options.headers || {});
+    headers.set("x-admin-key", key);
+    const response = await fetch(url, { ...options, headers });
+    if (response.status !== 401 && response.status !== 403) return response;
+
+    adminKey = "";
+    await requestAdminKey(`Admin key rejected (HTTP ${response.status}). Try again.`);
+  }
+}
 
 function getIssuedRefs() {
   try { return new Set(JSON.parse(localStorage.getItem(ISSUED_KEY) || "[]")); }
@@ -21,7 +77,7 @@ function saveDetails(ref, details) {
 
 async function markIssued(ref) {
   try {
-    const res = await fetch(`/api/tickets/${encodeURIComponent(ref)}/issue`, { method: "POST" });
+    const res = await adminFetch(`/api/tickets/${encodeURIComponent(ref)}/issue`, { method: "POST" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     await loadTickets();
   } catch (err) {
@@ -120,7 +176,7 @@ async function collectAndSaveForm() {
   };
   saveDetails(activeRef, details);
   try {
-    const res = await fetch(`/api/tickets/${encodeURIComponent(activeRef)}/details`, {
+    const res = await adminFetch(`/api/tickets/${encodeURIComponent(activeRef)}/details`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(details),
@@ -231,7 +287,7 @@ function render() {
 
 async function loadDeliveryStatus() {
   try {
-    const res = await fetch("/api/dashboard/deliveries");
+    const res = await adminFetch("/api/dashboard/deliveries");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     const latest = (data.deliveries || [])[0];
@@ -250,7 +306,7 @@ async function loadDeliveryStatus() {
 
 async function loadTickets() {
   try {
-    const res = await fetch("/api/dashboard/tickets");
+    const res = await adminFetch("/api/dashboard/tickets");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     allTickets = data.tickets || [];
@@ -287,17 +343,55 @@ document.getElementById("printBtn").addEventListener("click", async () => {
 loadTickets();
 loadDeliveryStatus();
 
-try {
-  const deliveryEvents = new EventSource("/api/dashboard/events");
-  deliveryEvents.addEventListener("message", () => {
+async function readDashboardEvents() {
+  const response = await adminFetch("/api/dashboard/events");
+  if (!response.ok || !response.body) {
+    throw new Error(`Dashboard events returned HTTP ${response.status}`);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    pending += decoder.decode(value, { stream: true });
+    const frames = pending.split(/\r?\n\r?\n/);
+    pending = frames.pop() || "";
+    if (frames.some((frame) => frame.split(/\r?\n/).some((line) => line.startsWith("data:")))) {
+      loadTickets();
+      loadDeliveryStatus();
+    }
+  }
+  throw new Error("Dashboard event stream closed");
+}
+
+function startDashboardPolling() {
+  if (dashboardPollingTimer) return;
+  dashboardPollingTimer = window.setInterval(() => {
     loadTickets();
     loadDeliveryStatus();
-  });
-  deliveryEvents.onerror = () => {
-    if (!window.__edubasePolling) {
-      window.__edubasePolling = setInterval(loadTickets, 10000);
-    }
-  };
-} catch (err) {
-  setInterval(loadTickets, 10000);
+  }, 10000);
 }
+
+function stopDashboardPolling() {
+  if (!dashboardPollingTimer) return;
+  window.clearInterval(dashboardPollingTimer);
+  dashboardPollingTimer = null;
+}
+
+async function keepDashboardEventsConnected() {
+  let retryDelay = 1000;
+  while (true) {
+    try {
+      stopDashboardPolling();
+      await readDashboardEvents();
+    } catch (err) {
+      startDashboardPolling();
+      await new Promise((resolve) => window.setTimeout(resolve, retryDelay));
+      retryDelay = Math.min(retryDelay * 2, 10000);
+    }
+  }
+}
+
+keepDashboardEventsConnected();
