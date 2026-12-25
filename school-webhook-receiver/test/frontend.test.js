@@ -11,9 +11,12 @@ test("only the three frontend files are served", async () => {
   await new Promise((resolve) => server.once("listening", resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    for (const file of ["/", "/index.html", "/script.js", "/styles.css"]) {
+    for (const file of ["/", "/login", "/login.js", "/dashboard", "/index.html", "/script.js", "/styles.css", "/platform", "/platform.js"]) {
       assert.equal((await fetch(base + file)).status, 200, file);
     }
+    const front = await (await fetch(base + "/")).text();
+    assert.match(front, /Sign in/, "the site opens on the sign-in page");
+    assert.doesNotMatch(front, /Payment Tickets/, "no dashboard before sign-in");
     for (const file of ["/school-webhook-receiver/server.js", "/school-webhook-receiver/schema.sql", "/school-webhook-receiver/package.json"]) {
       assert.equal((await fetch(base + file)).status, 404, file);
     }

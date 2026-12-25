@@ -54,8 +54,62 @@ function roleAllows(role, method, path) {
   return RULES.some(([m, pattern, roles]) => m === verb && pattern.test(clean) && roles.includes(role));
 }
 
-function createAuth({ pool, requireAdminKey }) {
+const KEY_ATTEMPTS = 10;
+
+function pruneAttempts(map) {
+  if (map.size < 5000) return;
+  const now = Date.now();
+  for (const [key, record] of map) if (record.until <= now) map.delete(key);
+}
+
+function createAuth({ pool, requireAdminKey, requirePlatformAdminKey }) {
   const attempts = new Map();
+  const keyAttempts = new Map();
+
+  async function createSession(kind, schoolId, staffId) {
+    const token = crypto.randomBytes(32).toString("hex");
+    await pool.query("DELETE FROM staff_sessions WHERE expires_at <= NOW()");
+    await pool.query(
+      `INSERT INTO staff_sessions (token_hash, kind, school_id, staff_id, expires_at)
+       VALUES ($1, $2, $3, $4, NOW() + INTERVAL '${SESSION_HOURS} hours')`,
+      [sha256(token), kind, schoolId, staffId]
+    );
+    return token;
+  }
+
+  // Counts an admin-key attempt for this address. Returns false once the limit is reached.
+  function allowKeyAttempt(req) {
+    const key = req.ip || "unknown";
+    const record = keyAttempts.get(key);
+    const current = record && record.until > Date.now() ? record : { count: 0, until: Date.now() + LOCK_MS };
+    if (current.count >= KEY_ATTEMPTS) return false;
+    current.count += 1;
+    pruneAttempts(keyAttempts);
+    keyAttempts.set(key, current);
+    return true;
+  }
+
+  async function platformLogin(req, res) {
+    try {
+      keyAttempts.delete(req.ip || "unknown");
+      const token = await createSession("platform", null, null);
+      return res.json({ token, area: "platform", actor: { role: "developer", staffId: null, name: "Developer" } });
+    } catch (err) {
+      console.error("Platform sign-in failed", { code: err.code || "unknown" });
+      return res.status(500).json({ error: "Unable to sign in" });
+    }
+  }
+
+  async function schoolKeyLogin(req, res) {
+    try {
+      keyAttempts.delete(req.ip || "unknown");
+      const token = await createSession("school_key", req.schoolId, null);
+      return res.json({ token, area: "school", actor: { role: "owner", staffId: null, name: "Admin key" } });
+    } catch (err) {
+      console.error("Key sign-in failed", { code: err.code || "unknown" });
+      return res.status(500).json({ error: "Unable to sign in" });
+    }
+  }
 
   async function requireAuth(req, res, next) {
     const token = req.header("x-session-token");
@@ -67,13 +121,25 @@ function createAuth({ pool, requireAdminKey }) {
     }
     try {
       const { rows } = await pool.query(
-        `SELECT st.id, st.role, st.first_name, st.last_name
-         FROM staff_sessions s JOIN staff st ON st.id = s.staff_id AND st.school_id = s.school_id
-         WHERE s.token_hash = $1 AND s.school_id = $2 AND s.expires_at > NOW() AND st.status = 'active'`,
-        [sha256(token), req.schoolId]
+        `SELECT s.kind, s.school_id, st.id AS staff_id, st.role, st.first_name, st.last_name
+         FROM staff_sessions s
+         LEFT JOIN staff st ON st.id = s.staff_id AND st.school_id = s.school_id AND st.status = 'active'
+         WHERE s.token_hash = $1 AND s.expires_at > NOW()`,
+        [sha256(token)]
       );
-      if (!rows.length) return res.status(401).json({ error: "Your session has ended. Sign in again." });
-      req.actor = { role: rows[0].role, staffId: rows[0].id, name: `${rows[0].first_name} ${rows[0].last_name}` };
+      const row = rows[0];
+      if (!row || (row.kind === "staff" && !row.staff_id)) {
+        return res.status(401).json({ error: "Your session has ended. Sign in again." });
+      }
+      if (row.kind === "platform") {
+        return res.status(403).json({ error: "This sign-in is for the developer area", code: "wrong_area" });
+      }
+      if (String(row.school_id) !== String(req.schoolId)) {
+        return res.status(401).json({ error: "Your session has ended. Sign in again." });
+      }
+      req.actor = row.kind === "school_key"
+        ? { role: "owner", staffId: null, name: "Admin key" }
+        : { role: row.role, staffId: row.staff_id, name: `${row.first_name} ${row.last_name}` };
       // originalUrl without the query string and the /api prefix.
       const path = req.originalUrl.split("?")[0].replace(/^\/api/i, "");
       if (!roleAllows(req.actor.role, req.method, path)) {
@@ -105,6 +171,7 @@ function createAuth({ pool, requireAdminKey }) {
     // Count before the slow password check so parallel guesses cannot slip past the limit.
     const current = record && record.until > Date.now() ? record : { count: 0, until: Date.now() + LOCK_MS };
     current.count += 1;
+    pruneAttempts(attempts);
     attempts.set(key, current);
     try {
       const { rows } = await pool.query(
@@ -115,14 +182,8 @@ function createAuth({ pool, requireAdminKey }) {
         return res.status(401).json({ error: "Wrong staff code or password" });
       }
       attempts.delete(key);
-      const token = crypto.randomBytes(32).toString("hex");
-      await pool.query("DELETE FROM staff_sessions WHERE expires_at <= NOW()");
-      await pool.query(
-        `INSERT INTO staff_sessions (token_hash, school_id, staff_id, expires_at)
-         VALUES ($1, $2, $3, NOW() + INTERVAL '${SESSION_HOURS} hours')`,
-        [sha256(token), req.schoolId, rows[0].id]
-      );
-      return res.json({ token, actor: { role: rows[0].role, staffId: rows[0].id, name: `${rows[0].first_name} ${rows[0].last_name}` } });
+      const token = await createSession("staff", req.schoolId, rows[0].id);
+      return res.json({ token, area: "school", actor: { role: rows[0].role, staffId: rows[0].id, name: `${rows[0].first_name} ${rows[0].last_name}` } });
     } catch (err) {
       console.error("Login failed", { code: err.code || "unknown" });
       return res.status(500).json({ error: "Unable to sign in" });
@@ -132,7 +193,7 @@ function createAuth({ pool, requireAdminKey }) {
   async function logout(req, res) {
     const token = req.header("x-session-token");
     try {
-      if (token) await pool.query("DELETE FROM staff_sessions WHERE token_hash = $1 AND school_id = $2", [sha256(token), req.schoolId]);
+      if (token) await pool.query("DELETE FROM staff_sessions WHERE token_hash = $1", [sha256(token)]);
       return res.json({ status: "signed_out" });
     } catch (err) {
       console.error("Logout failed", { code: err.code || "unknown" });
@@ -162,7 +223,25 @@ function createAuth({ pool, requireAdminKey }) {
     }
   }
 
-  return { requireAuth, login, logout, setPassword };
+  // Developer area: a platform session, or the platform key itself for scripts.
+  async function requirePlatform(req, res, next) {
+    const token = req.header("x-session-token");
+    if (!token) return requirePlatformAdminKey(req, res, next);
+    try {
+      const { rows } = await pool.query(
+        "SELECT 1 FROM staff_sessions WHERE token_hash = $1 AND kind = 'platform' AND expires_at > NOW()",
+        [sha256(token)]
+      );
+      if (!rows.length) return res.status(401).json({ error: "Your session has ended. Sign in again." });
+      req.actor = { role: "developer", staffId: null, name: "Developer" };
+      return next();
+    } catch (err) {
+      console.error("Platform session check failed", { code: err.code || "unknown" });
+      return res.status(500).json({ error: "Unable to check session" });
+    }
+  }
+
+  return { requireAuth, requirePlatform, login, logout, setPassword, allowKeyAttempt, platformLogin, schoolKeyLogin };
 }
 
 module.exports = { createAuth, roleAllows, hashPassword, checkPassword };

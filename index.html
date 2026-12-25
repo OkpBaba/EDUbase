@@ -6,7 +6,7 @@
   <title>EDUBASE — School Owner Payment & Store Desk</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body>
+<body class="locked">
   <header class="topbar no-print">
     <div class="brand">
       <span class="brand-mark">EB</span>
@@ -18,7 +18,7 @@
     <div class="actions">
       <input id="searchInput" type="search" placeholder="Search reference or payer..." />
       <span id="actorBadge" class="badge"></span>
-      <button id="adminKeyBtn" class="secondary" type="button">Sign out</button>
+      <button id="signOutBtn" class="secondary" type="button">Sign out</button>
       <button id="refreshBtn" type="button">Refresh</button>
     </div>
   </header>
@@ -391,20 +391,6 @@
       </section>
     </section>
   </main>
-
-  <div id="adminAuthModal" class="modal hidden no-print" role="dialog" aria-modal="true" aria-labelledby="adminAuthTitle">
-    <div class="modal-card admin-auth-card">
-      <h3 id="adminAuthTitle">Sign in</h3>
-      <p class="modal-sub">Staff sign in with their staff code. The school owner can use the admin key instead.</p>
-      <form id="adminAuthForm">
-        <label for="staffCodeInput">Staff code<input id="staffCodeInput" autocomplete="username" /></label>
-        <label for="staffPasswordInput">Password<input id="staffPasswordInput" type="password" autocomplete="current-password" /></label>
-        <label for="adminKeyInput">Or admin key<input id="adminKeyInput" type="password" autocomplete="off" /></label>
-        <p id="adminAuthMessage" class="auth-message" aria-live="polite"></p>
-        <button type="submit">Continue</button>
-      </form>
-    </div>
-  </div>
 
   <!-- Receipt Details Modal -->
   <div id="receiptModal" class="modal hidden no-print">

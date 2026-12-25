@@ -51,6 +51,8 @@ function registerSchoolRoutes(app, { pool, requirePlatformAdminKey }) {
         [hash, req.params.id]
       );
       if (!rows.length) return res.status(404).json({ error: "School not found" });
+      // Anyone signed in with the old key is signed out.
+      await pool.query("DELETE FROM staff_sessions WHERE kind = 'school_key' AND school_id = $1", [req.params.id]);
       res.json({ school: rows[0], admin_key: key });
     } catch (err) { fail(res, err); }
   });

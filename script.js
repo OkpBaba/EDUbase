@@ -2,69 +2,21 @@ const ISSUED_KEY = "edubase_issued_refs_v1";
 const DETAILS_KEY = "edubase_receipt_details_v1";
 let allTickets = [];
 let activeRef = null;
-// Credentials stay in page memory only; never persist them or place them in a URL.
-let adminKey = "";
-let sessionToken = "";
+// The sign-in page has already checked who this is. Only a short-lived session token is kept, per tab.
+const SESSION_KEY = "edubase.session";
 let currentRole = "";
-let adminKeyPrompt = null;
-let resolveAdminKeyPrompt = null;
 let dashboardPollingTimer = null;
 
-function requestSignIn(message) {
-  const modal = document.getElementById("adminAuthModal");
-  if (message) document.getElementById("adminAuthMessage").textContent = message;
-  if (adminKeyPrompt) return adminKeyPrompt;
-
-  modal.classList.remove("hidden");
-  document.getElementById("staffCodeInput").focus();
-  adminKeyPrompt = new Promise((resolve) => {
-    resolveAdminKeyPrompt = resolve;
-  });
-  return adminKeyPrompt;
+function readSession() {
+  try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || "null"); } catch { return null; }
 }
+const session = readSession();
 
-const credentialHeaders = () => (sessionToken ? { "x-session-token": sessionToken } : { "x-admin-key": adminKey });
-
-document.getElementById("adminAuthForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const message = document.getElementById("adminAuthMessage");
-  const code = document.getElementById("staffCodeInput").value.trim();
-  const password = document.getElementById("staffPasswordInput").value;
-  const key = document.getElementById("adminKeyInput").value.trim();
-  if (!key && !(code && password)) {
-    message.textContent = "Enter your staff code and password, or an admin key.";
-    return;
-  }
-  try {
-    let actor;
-    if (key) {
-      const response = await fetch("/api/auth/me", { headers: { "x-admin-key": key } });
-      if (!response.ok) throw new Error("Admin key rejected.");
-      actor = (await response.json()).actor;
-      adminKey = key;
-    } else {
-      const response = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ staff_code: code, password }),
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || "Could not sign in.");
-      sessionToken = result.token;
-      actor = result.actor;
-    }
-    event.target.reset();
-    message.textContent = "";
-    document.getElementById("adminAuthModal").classList.add("hidden");
-    applyRole(actor);
-    const resolve = resolveAdminKeyPrompt;
-    adminKeyPrompt = null;
-    resolveAdminKeyPrompt = null;
-    resolve();
-  } catch (err) {
-    message.textContent = err.message;
-  }
-});
+function goToSignIn() {
+  try { sessionStorage.removeItem(SESSION_KEY); } catch {}
+  window.location.replace("/");
+  return new Promise(() => {});
+}
 
 // The server enforces permissions; this only hides what a role cannot use.
 const ROLE_TABS = {
@@ -87,28 +39,22 @@ function applyRole(actor) {
   if (actor.role === "teacher") document.querySelector('[data-view="academicsView"]').click();
 }
 
-// Signing out reloads the page so nothing from the previous user stays on screen.
-document.getElementById("adminKeyBtn").addEventListener("click", async () => {
-  if (sessionToken) await fetch("/api/auth/logout", { method: "POST", headers: credentialHeaders() }).catch(() => {});
-  window.location.reload();
+document.getElementById("signOutBtn").addEventListener("click", async () => {
+  if (session) await fetch("/api/auth/logout", { method: "POST", headers: { "x-session-token": session.token } }).catch(() => {});
+  goToSignIn();
 });
 
 async function adminFetch(url, options = {}) {
-  while (true) {
-    if (!adminKey && !sessionToken) await requestSignIn();
-    const headers = new Headers(options.headers || {});
-    for (const [name, value] of Object.entries(credentialHeaders())) headers.set(name, value);
-    const response = await fetch(url, { ...options, headers });
-    if (response.status !== 401 && response.status !== 403) return response;
-    if (response.status === 403) {
-      const body = await response.clone().json().catch(() => ({}));
-      if (body.code === "role_forbidden") return response;
-    }
-
-    adminKey = "";
-    sessionToken = "";
-    await requestSignIn("Please sign in again.");
+  if (!session || !session.token) return goToSignIn();
+  const headers = new Headers(options.headers || {});
+  headers.set("x-session-token", session.token);
+  const response = await fetch(url, { ...options, headers });
+  if (response.status === 401) return goToSignIn();
+  if (response.status === 403) {
+    const body = await response.clone().json().catch(() => ({}));
+    if (body.code !== "role_forbidden") return goToSignIn();
   }
+  return response;
 }
 
 function getIssuedRefs() {
@@ -1178,8 +1124,6 @@ document.getElementById("printBtn").addEventListener("click", async () => {
   if (ref) printReceipt(ref, details);
 });
 
-loadTickets();
-loadDeliveryStatus();
 
 async function readDashboardEvents() {
   if (currentRole === "teacher") return new Promise(() => {});
@@ -1233,4 +1177,22 @@ async function keepDashboardEventsConnected() {
   }
 }
 
-keepDashboardEventsConnected();
+async function startDashboard() {
+  if (!session || !session.token || session.area !== "school") return goToSignIn();
+  try {
+    const response = await fetch("/api/auth/me", { headers: { "x-session-token": session.token } });
+    if (response.status === 401 || response.status === 403 || response.status === 404) return goToSignIn();
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    applyRole((await response.json()).actor);
+  } catch (err) {
+    document.body.classList.remove("locked");
+    document.getElementById("receiptActionMessage").textContent = "Could not reach the server. Refresh to try again.";
+    return;
+  }
+  document.body.classList.remove("locked");
+  loadTickets();
+  loadDeliveryStatus();
+  keepDashboardEventsConnected();
+}
+
+startDashboard();

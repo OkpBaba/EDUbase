@@ -733,11 +733,20 @@ app.post(
 // JSON middleware for any non-webhook routes
 app.use(express.json());
 
-const auth = createAuth({ pool, requireAdminKey });
+const auth = createAuth({ pool, requireAdminKey, requirePlatformAdminKey });
 
 // Sign-in routes sit before the dashboard guard.
 app.post("/api/auth/login", resolveSchoolTenant, auth.login);
-app.post("/api/auth/logout", resolveSchoolTenant, auth.logout);
+app.post("/api/auth/logout", auth.logout);
+// One box for owners and developers. The platform key opens the developer area; a school's key opens that school.
+app.post("/api/auth/key-login", (req, res, next) => {
+  const key = typeof req.body?.key === "string" ? req.body.key.trim() : "";
+  if (!key || key.length > 300) return res.status(400).json({ error: "Enter your key" });
+  if (!auth.allowKeyAttempt(req)) return res.status(429).json({ error: "Too many attempts. Try again in 15 minutes." });
+  if (ADMIN_API_KEY && timingSafeEqualText(key, ADMIN_API_KEY)) return auth.platformLogin(req, res);
+  req.headers["x-admin-key"] = key;
+  return next();
+}, resolveSchoolTenant, requireAdminKey, auth.schoolKeyLogin);
 app.get("/api/auth/me", resolveSchoolTenant, (req, res, next) => {
   if (!req.header("x-session-token")) {
     return requireAdminKey(req, res, () => res.json({ actor: { role: "owner", staffId: null, name: "Admin key" }, school: req.schoolName }));
@@ -746,7 +755,8 @@ app.get("/api/auth/me", resolveSchoolTenant, (req, res, next) => {
   return auth.requireAuth(req, res, () => res.json({ actor: req.actor, school: req.schoolName }));
 });
 
-registerSchoolRoutes(app, { pool, requirePlatformAdminKey });
+registerSchoolRoutes(app, { pool, requirePlatformAdminKey: auth.requirePlatform });
+app.get("/platform/me", auth.requirePlatform, (req, res) => res.json({ actor: req.actor }));
 
 // Resolve each host tenant, then check the admin key or staff session and role.
 app.use("/api/dashboard", resolveSchoolTenant, auth.requireAuth);
@@ -2105,7 +2115,10 @@ app.get("/admin/webhook-capture", requirePlatformAdminKey, async (req, res) => {
 // Serve only the listed frontend files. Never serve the repository folder itself.
 const FRONTEND_DIR = path.join(__dirname, "..");
 for (const [route, file] of [
-  ["/", "index.html"],
+  ["/", "login.html"],
+  ["/login", "login.html"],
+  ["/login.js", "login.js"],
+  ["/dashboard", "index.html"],
   ["/index.html", "index.html"],
   ["/script.js", "script.js"],
   ["/styles.css", "styles.css"],

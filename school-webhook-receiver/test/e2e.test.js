@@ -84,6 +84,31 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     assert.equal(await status("admin", "PATCH", "/api/dashboard/staff", { id: tokens.admin.id, role: "owner" }), 403);
     assert.equal(await status("admin", "PATCH", "/api/dashboard/staff", { id: tokens.owner.id, status: "inactive" }), 404);
 
+    // Sign-in by key: developer, school owner, and the separation between them.
+    const keyLogin = (host, key) => call(host, "POST", "/api/auth/key-login", { body: { key } });
+    const dev = await keyLogin(A, "platform-key");
+    assert.equal(dev.status, 200);
+    assert.equal(dev.area, "platform");
+    assert.equal((await call(A, "GET", "/platform/schools", { token: dev.token })).status, 200);
+    assert.equal((await call(A, "GET", "/platform/me", { token: dev.token })).status, 200);
+    assert.equal((await call(A, "GET", "/api/dashboard/students", { token: dev.token })).status, 403, "developer session is not a school session");
+    const ownerKey = await keyLogin(A, alpha.admin_key);
+    assert.equal(ownerKey.area, "school");
+    assert.equal((await call(A, "GET", "/api/auth/me", { token: ownerKey.token })).role, undefined);
+    assert.equal((await call(A, "GET", "/api/dashboard/students", { token: ownerKey.token })).status, 200);
+    assert.equal((await call(B, "GET", "/api/dashboard/students", { token: ownerKey.token })).status, 401, "owner session on another school");
+    assert.equal((await call(A, "GET", "/platform/schools", { token: ownerKey.token })).status, 401, "school session is not a developer session");
+    assert.equal((await call(A, "GET", "/platform/schools", { token: tokens.bursar.token })).status, 401, "staff session is not a developer session");
+    assert.equal((await keyLogin(A, beta.admin_key)).status, 403, "another school's key");
+    assert.equal((await keyLogin(A, "nonsense")).status, 403);
+    assert.equal((await call(A, "POST", "/api/auth/logout", { token: dev.token })).status, 200);
+    assert.equal((await call(A, "GET", "/platform/schools", { token: dev.token })).status, 401);
+    const rotated = await call(A, "POST", `/platform/schools/${alpha.school.id}/admin-key`, { ...platform, body: {} });
+    assert.equal(rotated.status, 200);
+    assert.equal((await call(A, "GET", "/api/dashboard/students", { token: ownerKey.token })).status, 401, "old key session ends when the key is replaced");
+    assert.equal((await keyLogin(A, alpha.admin_key)).status, 403, "old key");
+    owner.key = rotated.admin_key;
+
     const bursar = { token: tokens.bursar.token };
     const line = (quantity, unit_amount) => ({ payment_reference: "A-1", student_id: student.id, items: [{ item_name: "Uniform", quantity, unit_amount }] });
     assert.equal((await call(A, "POST", "/api/dashboard/ledger", { ...bursar, body: line(3, 50) })).status, 409, "over the payment");
@@ -102,6 +127,8 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     assert.equal((await call(A, "POST", "/api/tickets/A-1/issue", store)).status, 200);
     assert.equal((await call(A, "POST", "/api/auth/logout", bursar)).status, 200);
     assert.equal((await call(A, "GET", "/api/dashboard/ledger", bursar)).status, 401);
+    for (let i = 0; i < 10; i += 1) await keyLogin(A, "guess");
+    assert.equal((await keyLogin(A, rotated.admin_key)).status, 429, "too many key guesses");
     for (let i = 0; i < 5; i += 1) await call(A, "POST", "/api/auth/login", { body: { staff_code: "teacher", password: "nope" } });
     assert.equal((await call(A, "POST", "/api/auth/login", { body: { staff_code: "teacher", password: "password123" } })).status, 429);
   } finally {

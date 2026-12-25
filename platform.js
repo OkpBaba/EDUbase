@@ -1,12 +1,21 @@
-let platformKey = "";
+const SESSION_KEY = "edubase.session";
 const $ = (id) => document.getElementById(id);
+let session = null;
+try { session = JSON.parse(sessionStorage.getItem(SESSION_KEY) || "null"); } catch {}
+
+function goToSignIn() {
+  try { sessionStorage.removeItem(SESSION_KEY); } catch {}
+  window.location.replace("/");
+  return new Promise(() => {});
+}
 
 async function call(url, body) {
   const response = await fetch(url, {
     method: body === undefined ? "GET" : "POST",
-    headers: { "x-admin-key": platformKey, "Content-Type": "application/json" },
+    headers: { "x-session-token": session ? session.token : "", "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (response.status === 401 || response.status === 403) return goToSignIn();
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
   return result;
@@ -38,6 +47,7 @@ function action(parent, label, work) {
 
 async function load() {
   const { schools, base_domain: domain } = await call("/platform/schools");
+  if (!schools) return;
   $("schoolsBody").replaceChildren();
   for (const school of schools) {
     const row = $("schoolsBody").insertRow();
@@ -60,10 +70,9 @@ async function load() {
   }
 }
 
-$("keyForm").addEventListener("submit", (event) => {
-  event.preventDefault();
-  platformKey = $("platformKey").value.trim();
-  attempt(load);
+$("signOutBtn").addEventListener("click", async () => {
+  if (session) await fetch("/api/auth/logout", { method: "POST", headers: { "x-session-token": session.token } }).catch(() => {});
+  goToSignIn();
 });
 
 $("schoolForm").addEventListener("submit", (event) => {
@@ -75,3 +84,15 @@ $("schoolForm").addEventListener("submit", (event) => {
     await load();
   });
 });
+
+(async () => {
+  if (!session || session.area !== "platform") return goToSignIn();
+  try {
+    const response = await fetch("/platform/me", { headers: { "x-session-token": session.token } });
+    if (!response.ok) return goToSignIn();
+  } catch {
+    $("platformMessage").textContent = "Could not reach the server. Refresh to try again.";
+  }
+  document.body.classList.remove("locked");
+  attempt(load);
+})();

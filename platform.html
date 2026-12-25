@@ -6,18 +6,12 @@
   <title>EDUBASE — Schools</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body>
+<body class="locked">
   <header class="topbar">
-    <div class="brand"><span class="brand-mark">EB</span><div><h1>EDUBASE</h1><p>Platform: schools</p></div></div>
+    <div class="brand"><span class="brand-mark">EB</span><div><h1>EDUBASE</h1><p>Developer area: schools</p></div></div>
+    <div class="header-actions"><span class="badge">Developer</span><button id="signOutBtn" class="secondary" type="button">Sign out</button></div>
   </header>
   <main class="container">
-    <section class="panel">
-      <h2>Platform key</h2>
-      <form id="keyForm" class="profile-form">
-        <label>Platform admin key<input id="platformKey" type="password" autocomplete="off" required /></label>
-        <button type="submit">Show schools</button>
-      </form>
-    </section>
     <section class="panel">
       <h2>Add a school</h2>
       <form id="schoolForm" class="profile-form">
@@ -33,7 +27,7 @@
       <h2>Schools</h2>
       <div class="table-wrap"><table>
         <thead><tr><th>Name</th><th>Address</th><th>Admin key</th><th>Webhook secret</th><th>Actions</th></tr></thead>
-        <tbody id="schoolsBody"><tr><td colspan="5" class="muted">Enter the platform key to list schools.</td></tr></tbody>
+        <tbody id="schoolsBody"><tr><td colspan="5" class="muted">Loading schools...</td></tr></tbody>
       </table></div>
     </section>
   </main>

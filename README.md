@@ -19,10 +19,13 @@ Run `npm run migrate` **before** the new code starts: set it as the pre-deploy c
 Set `ADMIN_API_KEY`, `DATABASE_URL` and `NODE_ENV=production`.
 
 ## Schools and sign-in
-- `/platform`: with `ADMIN_API_KEY`, add schools, issue school admin keys and set webhook secrets.
-  In production the first school needs a key: choose "New admin key" for it.
-- `/`: the school dashboard. The owner uses the school admin key; staff use staff code and password
-  (set on the Staff tab).
+Everyone starts at the sign-in page (`/`) and is sent to the right place:
+- **Developers:** the **Admin key** tab with `ADMIN_API_KEY` opens `/platform`, where you add schools, issue
+  school admin keys and set webhook secrets. In production the first school needs a key: choose "New admin key".
+- **School owner:** the **Admin key** tab with the school's admin key, or their own staff login, opens `/dashboard`.
+- **Staff:** the **Staff** tab with staff code and password (set on the Staff tab by an owner or admin) opens
+  `/dashboard` showing only what their role needs.
+Sessions last 12 hours and end on sign out. A new school admin key signs out anyone using the old one.
 
 | Role | Can use |
 |---|---|
