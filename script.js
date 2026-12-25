@@ -511,11 +511,15 @@ async function loadStaff() {
           <td>${escapeHtml(person.role)}</td>
           <td>${escapeHtml(person.email || person.phone || "—")}</td>
           <td>${escapeHtml(person.status)}</td>
-          <td><button type="button" class="secondary small" data-password="${escapeHtml(person.id)}">${person.has_login ? "Reset password" : "Set password"}</button></td>
+          <td><button type="button" class="secondary small" data-password="${escapeHtml(person.id)}">${person.has_login ? "Reset password" : "Set password"}</button>
+            ${person.role === "teacher" ? `<button type="button" class="secondary small" data-assign="${escapeHtml(person.id)}" data-name="${escapeHtml(`${person.first_name} ${person.last_name}`)}">Assignments</button>` : ""}</td>
         </tr>`).join("")
       : `<tr><td colspan="6" class="muted">No matching staff profiles.</td></tr>`;
     tbody.querySelectorAll("button[data-password]").forEach((button) => {
       button.addEventListener("click", () => setStaffPassword(button.dataset.password));
+    });
+    tbody.querySelectorAll("button[data-assign]").forEach((button) => {
+      button.addEventListener("click", () => openAssignments(button.dataset.assign, button.dataset.name));
     });
     message.textContent = "";
   } catch (err) {
@@ -539,6 +543,71 @@ async function setStaffPassword(id) {
     message.textContent = `Could not set password: ${err.message}`;
   }
 }
+
+let assignStaffId = null;
+
+async function openAssignments(staffId, name) {
+  assignStaffId = staffId;
+  document.getElementById("assignmentTitle").textContent = `Teaching assignments — ${name}`;
+  document.getElementById("assignmentPanel").classList.remove("hidden");
+  const [classes, subjects] = await Promise.all([
+    profileFetch("/api/dashboard/classes"),
+    profileFetch("/api/dashboard/subjects"),
+  ]);
+  populateAcademicSelect("assignmentClass", classes.classes || [], classLabel, "Select class");
+  const subjectSelect = document.getElementById("assignmentSubject");
+  subjectSelect.replaceChildren(new Option("Class teacher (all subjects + skills records)", ""));
+  for (const subject of subjects.subjects || []) subjectSelect.add(new Option(`Teaches ${subject.name} only`, String(subject.id)));
+  await renderAssignments();
+  document.getElementById("assignmentPanel").scrollIntoView({ block: "nearest" });
+}
+
+async function renderAssignments() {
+  const body = document.getElementById("assignmentBody");
+  const data = await profileFetch("/api/dashboard/teaching-assignments");
+  const mine = (data.assignments || []).filter((a) => String(a.staff_id) === String(assignStaffId));
+  body.innerHTML = mine.length
+    ? mine.map((a) => `<tr><td>${escapeHtml(a.class_name)}</td>
+        <td>${a.subject_id ? escapeHtml(a.subject_name) : "Class teacher (all subjects + skills)"}</td>
+        <td><button type="button" class="secondary small" data-remove="${escapeHtml(a.id)}">Remove</button></td></tr>`).join("")
+    : `<tr><td colspan="3" class="muted">No assignments yet. This teacher cannot enter anything until you add one.</td></tr>`;
+  body.querySelectorAll("button[data-remove]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const message = document.getElementById("assignmentMessage");
+      try {
+        await profileFetch(`/api/dashboard/teaching-assignments/${encodeURIComponent(button.dataset.remove)}`, { method: "DELETE" });
+        message.textContent = "Assignment removed.";
+        await renderAssignments();
+      } catch (err) {
+        message.textContent = `Could not remove: ${err.message}`;
+      }
+    });
+  });
+}
+
+document.getElementById("assignmentClose").addEventListener("click", () => {
+  document.getElementById("assignmentPanel").classList.add("hidden");
+});
+document.getElementById("assignmentForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const message = document.getElementById("assignmentMessage");
+  const subject = document.getElementById("assignmentSubject").value;
+  try {
+    await profileFetch("/api/dashboard/teaching-assignments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        staff_id: Number(assignStaffId),
+        class_id: Number(document.getElementById("assignmentClass").value),
+        subject_id: subject ? Number(subject) : null,
+      }),
+    });
+    message.textContent = "Assignment added.";
+    await renderAssignments();
+  } catch (err) {
+    message.textContent = `Could not add: ${err.message}`;
+  }
+});
 
 async function loadLedger() {
   const message = document.getElementById("storeMessage");
@@ -628,6 +697,8 @@ document.getElementById("ledgerForm").addEventListener("submit", async (event) =
   }
 });
 
+const classLabel = (item) => `${item.level} ${item.name}${item.section ? ` ${item.section}` : ""}`;
+let myAssignments = { unrestricted: true, assignments: [], traits: {} };
 let academicData = {
   classes: [],
   sessions: [],
@@ -700,6 +771,114 @@ function renderAcademicLists() {
   );
 }
 
+// A teacher can only pick subjects they teach in the chosen class (all subjects for their own form class).
+function limitSubjectsToClass(classSelectId, subjectSelectId) {
+  if (myAssignments.unrestricted) return;
+  const classId = document.getElementById(classSelectId).value;
+  const select = document.getElementById(subjectSelectId);
+  const mine = myAssignments.assignments.filter((a) => String(a.class_id) === classId);
+  const formTeacher = mine.some((a) => a.subject_id === null);
+  const allowed = new Set(mine.filter((a) => a.subject_id !== null).map((a) => String(a.subject_id)));
+  const previous = select.value;
+  [...select.options].forEach((option) => {
+    if (!option.value) return;
+    option.hidden = !(formTeacher || allowed.has(option.value));
+    option.disabled = option.hidden;
+  });
+  if (previous && select.selectedOptions[0]?.disabled) select.value = "";
+}
+
+function renderMyAssignments() {
+  const text = document.getElementById("myAssignmentsText");
+  if (!text || myAssignments.unrestricted) return;
+  const list = myAssignments.assignments;
+  if (!list.length) {
+    text.textContent = "You have not been assigned any classes or subjects yet. Ask your school admin to assign them to you.";
+    return;
+  }
+  const forms = list.filter((a) => a.subject_id === null).map((a) => a.class_name);
+  const subjects = list.filter((a) => a.subject_id !== null).map((a) => `${a.subject_name} (${a.class_name})`);
+  text.textContent = [
+    forms.length ? `Class teacher of: ${forms.join(", ")}.` : "",
+    subjects.length ? `You teach: ${subjects.join(", ")}.` : "",
+  ].filter(Boolean).join(" ");
+}
+
+function refreshSkillsSelects() {
+  const classes = myAssignments.unrestricted
+    ? academicData.classes
+    : academicData.classes.filter((c) => myAssignments.assignments.some((a) => a.subject_id === null && String(a.class_id) === String(c.id)));
+  populateAcademicSelect("skillsClass", classes, classLabel, classes.length ? "Select class" : "No class assigned as class teacher");
+  populateAcademicSelect("skillsSession", academicData.sessions, (item) => `${item.session_name} — ${item.term}`, "Select session");
+  const classId = document.getElementById("skillsClass").value;
+  populateAcademicSelect("skillsStudent",
+    academicData.students.filter((st) => classId && String(st.current_class_id) === classId),
+    (item) => `${item.admission_number} — ${item.first_name} ${item.last_name}`, "Select student");
+}
+
+const SKILL_LABELS = { psychomotor: "Psychomotor", affective: "Affective (behaviour)", physical_health: "Physical & health" };
+
+function buildSkillsGrid(traits, ratings = []) {
+  const current = new Map(ratings.map((r) => [`${r.domain}|${r.trait}`, r.rating]));
+  document.getElementById("skillsGrid").innerHTML = Object.entries(traits).map(([domain, names]) => `
+    <fieldset><legend>${escapeHtml(SKILL_LABELS[domain] || domain)}</legend>
+    ${names.map((trait) => `<label>${escapeHtml(trait)}
+      <select data-domain="${escapeHtml(domain)}" data-trait="${escapeHtml(trait)}">
+        <option value="">—</option>
+        ${[1, 2, 3, 4, 5].map((n) => `<option value="${n}"${current.get(`${domain}|${trait}`) === n ? " selected" : ""}>${n}</option>`).join("")}
+      </select></label>`).join("")}
+    </fieldset>`).join("");
+}
+
+async function loadSkillsRecord() {
+  const studentId = document.getElementById("skillsStudent").value;
+  const sessionId = document.getElementById("skillsSession").value;
+  const message = document.getElementById("skillsMessage");
+  const traits = myAssignments.traits && Object.keys(myAssignments.traits).length ? myAssignments.traits : null;
+  if (!studentId || !sessionId) {
+    if (traits) buildSkillsGrid(traits);
+    document.getElementById("skillsStrengths").value = "";
+    return;
+  }
+  try {
+    const data = await profileFetch(`/api/dashboard/skills?student_id=${encodeURIComponent(studentId)}&session_id=${encodeURIComponent(sessionId)}`);
+    myAssignments.traits = data.traits;
+    buildSkillsGrid(data.traits, data.ratings);
+    document.getElementById("skillsStrengths").value = data.strengths || "";
+    message.textContent = "";
+  } catch (err) {
+    message.textContent = `Could not load skills record: ${err.message}`;
+  }
+}
+
+document.getElementById("skillsClass").addEventListener("change", () => { refreshSkillsSelects(); loadSkillsRecord(); });
+document.getElementById("skillsStudent").addEventListener("change", loadSkillsRecord);
+document.getElementById("skillsSession").addEventListener("change", loadSkillsRecord);
+document.getElementById("skillsForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const message = document.getElementById("skillsMessage");
+  const ratings = {};
+  document.querySelectorAll("#skillsGrid select").forEach((select) => {
+    if (!select.value) return;
+    (ratings[select.dataset.domain] ||= {})[select.dataset.trait] = Number(select.value);
+  });
+  try {
+    await profileFetch("/api/dashboard/skills", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        student_id: Number(document.getElementById("skillsStudent").value),
+        session_id: Number(document.getElementById("skillsSession").value),
+        ratings,
+        strengths: document.getElementById("skillsStrengths").value,
+      }),
+    });
+    message.textContent = "Skills record saved.";
+  } catch (err) {
+    message.textContent = `Could not save: ${err.message}`;
+  }
+});
+
 function refreshAcademicSelects() {
   populateAcademicSelect("assessmentClass", academicData.classes, (item) => `${item.level} ${item.name}${item.section ? ` ${item.section}` : ""}`, "Select class");
   populateAcademicSelect("questionClass", academicData.classes, (item) => `${item.level} ${item.name}${item.section ? ` ${item.section}` : ""}`, "Select class");
@@ -721,7 +900,20 @@ function refreshAcademicSelects() {
     }
   }
   populateAcademicSelect("scoreAssessment", academicData.assessments, (item) => `${item.title} — ${item.subject_name} (${item.max_score})`, "Select assessment");
+  limitSubjectsToClass("assessmentClass", "assessmentSubject");
+  limitSubjectsToClass("questionClass", "questionSubject");
+  renderMyAssignments();
+  refreshSkillsSelects();
 }
+document.getElementById("scoreAssessment").addEventListener("change", () => {
+  const assessment = academicData.assessments.find((a) => String(a.id) === document.getElementById("scoreAssessment").value);
+  const students = assessment
+    ? academicData.students.filter((st) => String(st.current_class_id) === String(assessment.class_id))
+    : academicData.students;
+  populateAcademicSelect("scoreStudent", students, (item) => `${item.admission_number} — ${item.first_name} ${item.last_name}`, "Select student");
+});
+document.getElementById("assessmentClass").addEventListener("change", () => limitSubjectsToClass("assessmentClass", "assessmentSubject"));
+document.getElementById("questionClass").addEventListener("change", () => limitSubjectsToClass("questionClass", "questionSubject"));
 
 async function loadAcademics() {
   const routes = [
@@ -734,6 +926,11 @@ async function loadAcademics() {
     ["scores", "/api/dashboard/scores", "scores"],
     ["questions", "/api/dashboard/questions", "questions"],
   ];
+  try {
+    myAssignments = { ...myAssignments, ...(await profileFetch("/api/dashboard/my-assignments")) };
+  } catch (err) {
+    myAssignments = { unrestricted: currentRole !== "teacher", assignments: [], traits: myAssignments.traits };
+  }
   const results = await Promise.allSettled(routes.map(([, url]) => profileFetch(url)));
   const failures = [];
   results.forEach((result, index) => {

@@ -5,6 +5,7 @@ const path = require("path");
 require("dotenv").config();
 const { dispatchReceiptsForTicket } = require("./receipt-dispatch");
 const { createAuth } = require("./auth");
+const teaching = require("./teaching");
 const { registerSchoolRoutes } = require("./schools");
 const { registerLedgerRoutes } = require("./ledger");
 const { sslFor } = require("./db-ssl");
@@ -805,9 +806,11 @@ function handleProfileWriteError(res, error, action) {
 
 app.get("/api/dashboard/classes", async (req, res) => {
   try {
+    const scope = await teacherScope(req);
+    const only = scope ? ` AND id IN (${[...scope.classIds].filter((i) => /^\d+$/.test(i)).join(",") || "0"})` : "";
     const { rows } = await pool.query(
       `SELECT id, name, level, section, created_at
-       FROM classes WHERE school_id = ${tenantIdSql(req)}
+       FROM classes WHERE school_id = ${tenantIdSql(req)}${only}
        ORDER BY level, name, section NULLS FIRST, id`
     );
     return res.json({ classes: rows });
@@ -854,13 +857,18 @@ app.post("/api/dashboard/classes", async (req, res) => {
 
 app.get("/api/dashboard/students", async (req, res) => {
   try {
+    const scope = await teacherScope(req);
+    const only = scope ? ` AND s.current_class_id IN (${[...scope.classIds].filter((i) => /^\d+$/.test(i)).join(",") || "0"})` : "";
     const { rows } = await pool.query(
       `SELECT s.*, c.name AS current_class_name, c.level AS current_class_level, c.section AS current_class_section
        FROM students s
        LEFT JOIN classes c ON c.id = s.current_class_id AND c.school_id = s.school_id
-       WHERE s.school_id = ${tenantIdSql(req)}
+       WHERE s.school_id = ${tenantIdSql(req)}${only}
        ORDER BY s.last_name, s.first_name, s.admission_number`
     );
+    if (scope) {
+      for (const row of rows) for (const key of Object.keys(row)) if (key.startsWith("guardian_")) delete row[key];
+    }
     return res.json({ students: rows });
   } catch (err) {
     return handleProfileWriteError(res, err, "Failed to load students");
@@ -1118,6 +1126,25 @@ app.patch("/api/dashboard/staff", async (req, res) => {
 
 const ASSESSMENT_TYPES = new Set(["ca", "test", "exam"]);
 
+async function teacherScope(req) {
+  return teaching.scopeFor(pool, req);
+}
+
+// SQL fragment limiting rows to what a teacher handles; "" for everyone else.
+function teacherAssessmentFilter(scope, classCol, subjectCol) {
+  if (!scope) return "";
+  const forms = [...scope.formClasses].filter((id) => /^\d+$/.test(id));
+  const pairs = [...scope.pairs].map((p) => p.split(":")).filter(([c, sId]) => /^\d+$/.test(c) && /^\d+$/.test(sId));
+  const parts = [];
+  if (forms.length) parts.push(`${classCol} IN (${forms.join(",")})`);
+  for (const [c, sId] of pairs) parts.push(`(${classCol} = ${c} AND ${subjectCol} = ${sId})`);
+  return ` AND (${parts.length ? parts.join(" OR ") : "FALSE"})`;
+}
+
+function notAssigned(res) {
+  return res.status(403).json({ error: "You are not assigned to that class or subject", code: "not_assigned" });
+}
+
 function handleAcademicError(res, error, action) {
   if (error.code === "23505") return res.status(409).json({ error: "Duplicate academic record" });
   if (error.code === "23503") return res.status(400).json({ error: "A referenced academic record does not exist" });
@@ -1208,8 +1235,170 @@ app.post("/api/dashboard/sessions", async (req, res) => {
   }
 });
 
+app.get("/api/dashboard/my-assignments", async (req, res) => {
+  try {
+    if (req.actor.role !== "teacher") return res.json({ unrestricted: true, assignments: [] });
+    const assignments = await teaching.loadAssignments(pool, req.schoolId, req.actor.staffId);
+    return res.json({ unrestricted: false, assignments, traits: teaching.TRAITS });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load assignments");
+  }
+});
+
+app.get("/api/dashboard/teaching-assignments", async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT ta.id, ta.staff_id, ta.class_id, c.name AS class_name, ta.subject_id, sub.name AS subject_name
+       FROM teaching_assignments ta
+       JOIN classes c ON c.id = ta.class_id AND c.school_id = ta.school_id
+       LEFT JOIN subjects sub ON sub.id = ta.subject_id AND sub.school_id = ta.school_id
+       WHERE ta.school_id = ${tenantIdSql(req)}
+       ORDER BY ta.staff_id, c.level, c.name, sub.name NULLS FIRST`
+    );
+    return res.json({ assignments: rows });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load teaching assignments");
+  }
+});
+
+app.post("/api/dashboard/teaching-assignments", async (req, res) => {
+  const body = req.body;
+  if (!isObjectBody(body) || hasUnexpectedFields(body, new Set(["staff_id", "class_id", "subject_id"]))) {
+    return res.status(400).json({ error: "Invalid assignment fields" });
+  }
+  const staffId = requiredAcademicId(body.staff_id);
+  const classId = requiredAcademicId(body.class_id);
+  const hasSubject = body.subject_id !== undefined && body.subject_id !== null && body.subject_id !== "";
+  const subjectId = hasSubject ? requiredAcademicId(body.subject_id) : null;
+  if (!staffId || !classId || (hasSubject && !subjectId)) {
+    return res.status(400).json({ error: "Teacher and class are required; subject must be a valid id" });
+  }
+  try {
+    const school = tenantIdSql(req);
+    const { rows } = await pool.query(
+      `INSERT INTO teaching_assignments (school_id, staff_id, class_id, subject_id)
+       SELECT ${school}, $1, $2, $3
+       WHERE EXISTS (SELECT 1 FROM staff WHERE id = $1 AND school_id = ${school} AND role = 'teacher')
+         AND EXISTS (SELECT 1 FROM classes WHERE id = $2 AND school_id = ${school})
+         AND ($3::bigint IS NULL OR EXISTS (SELECT 1 FROM subjects WHERE id = $3 AND school_id = ${school}))
+       RETURNING id, staff_id, class_id, subject_id`,
+      [staffId, classId, subjectId]
+    );
+    if (!rows.length) return res.status(404).json({ error: "Teacher, class or subject not found (only staff with the teacher role can be assigned)" });
+    return res.status(201).json({ assignment: rows[0] });
+  } catch (err) {
+    if (err.code === "23505") return res.status(409).json({ error: "That assignment already exists" });
+    return handleAcademicError(res, err, "Failed to save assignment");
+  }
+});
+
+app.delete("/api/dashboard/teaching-assignments/:id", async (req, res) => {
+  const id = requiredAcademicId(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid assignment id" });
+  try {
+    const { rowCount } = await pool.query(
+      `DELETE FROM teaching_assignments WHERE id = $1 AND school_id = ${tenantIdSql(req)}`, [id]
+    );
+    if (!rowCount) return res.status(404).json({ error: "Assignment not found" });
+    return res.json({ ok: true });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to remove assignment");
+  }
+});
+
+async function skillsStudent(req, res, studentId) {
+  const { rows } = await pool.query(
+    `SELECT id, first_name, last_name, current_class_id FROM students WHERE id = $1 AND school_id = ${tenantIdSql(req)}`,
+    [studentId]
+  );
+  if (!rows.length) { res.status(404).json({ error: "Student not found" }); return null; }
+  const scope = await teacherScope(req);
+  if (scope && !scope.isFormTeacher(rows[0].current_class_id)) { notAssigned(res); return null; }
+  return rows[0];
+}
+
+app.get("/api/dashboard/skills", async (req, res) => {
+  const studentId = requiredAcademicId(req.query.student_id);
+  const sessionId = requiredAcademicId(req.query.session_id);
+  if (!studentId || !sessionId) return res.status(400).json({ error: "student_id and session_id are required" });
+  try {
+    if (!(await skillsStudent(req, res, studentId))) return;
+    const school = tenantIdSql(req);
+    const [ratings, note] = await Promise.all([
+      pool.query(
+        `SELECT domain, trait, rating FROM student_skill_records
+         WHERE school_id = ${school} AND student_id = $1 AND session_id = $2`, [studentId, sessionId]),
+      pool.query(
+        `SELECT strengths FROM student_term_notes
+         WHERE school_id = ${school} AND student_id = $1 AND session_id = $2`, [studentId, sessionId]),
+    ]);
+    return res.json({ ratings: ratings.rows, strengths: note.rows[0]?.strengths || "", traits: teaching.TRAITS });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load skills records");
+  }
+});
+
+app.post("/api/dashboard/skills", async (req, res) => {
+  const body = req.body;
+  if (!isObjectBody(body) || hasUnexpectedFields(body, new Set(["student_id", "session_id", "ratings", "strengths"]))) {
+    return res.status(400).json({ error: "Invalid skills fields" });
+  }
+  const studentId = requiredAcademicId(body.student_id);
+  const sessionId = requiredAcademicId(body.session_id);
+  if (!studentId || !sessionId) return res.status(400).json({ error: "student_id and session_id are required" });
+  const strengths = body.strengths === undefined ? null : String(body.strengths).trim().slice(0, 1000);
+  const entries = [];
+  if (body.ratings !== undefined) {
+    if (!isObjectBody(body.ratings)) return res.status(400).json({ error: "ratings must be an object" });
+    for (const [domain, traits] of Object.entries(body.ratings)) {
+      if (!teaching.TRAITS[domain] || !isObjectBody(traits)) return res.status(400).json({ error: "Unknown skills area" });
+      for (const [trait, rating] of Object.entries(traits)) {
+        const value = Number(rating);
+        if (!teaching.TRAITS[domain].includes(trait)) return res.status(400).json({ error: `Unknown trait: ${trait}` });
+        if (!Number.isInteger(value) || value < 1 || value > 5) return res.status(400).json({ error: "Ratings must be whole numbers from 1 to 5" });
+        entries.push([domain, trait, value]);
+      }
+    }
+  }
+  const client = await pool.connect();
+  try {
+    if (!(await skillsStudent(req, res, studentId))) return;
+    const school = tenantIdSql(req);
+    const sessionCheck = await client.query(
+      `SELECT 1 FROM academic_sessions WHERE id = $1 AND school_id = ${school}`, [sessionId]);
+    if (!sessionCheck.rows.length) return res.status(404).json({ error: "Academic session not found" });
+    await client.query("BEGIN");
+    for (const [domain, trait, rating] of entries) {
+      await client.query(
+        `INSERT INTO student_skill_records (school_id, student_id, session_id, domain, trait, rating, recorded_by_staff_id)
+         VALUES (${school}, $1, $2, $3, $4, $5, $6)
+         ON CONFLICT (school_id, student_id, session_id, domain, trait)
+         DO UPDATE SET rating = EXCLUDED.rating, recorded_by_staff_id = EXCLUDED.recorded_by_staff_id, updated_at = NOW()`,
+        [studentId, sessionId, domain, trait, rating, req.actor.staffId]
+      );
+    }
+    if (strengths !== null) {
+      await client.query(
+        `INSERT INTO student_term_notes (school_id, student_id, session_id, strengths, recorded_by_staff_id)
+         VALUES (${school}, $1, $2, $3, $4)
+         ON CONFLICT (school_id, student_id, session_id)
+         DO UPDATE SET strengths = EXCLUDED.strengths, recorded_by_staff_id = EXCLUDED.recorded_by_staff_id, updated_at = NOW()`,
+        [studentId, sessionId, strengths, req.actor.staffId]
+      );
+    }
+    await client.query("COMMIT");
+    return res.json({ ok: true, saved: entries.length });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    return handleAcademicError(res, err, "Failed to save skills records");
+  } finally {
+    client.release();
+  }
+});
+
 app.get("/api/dashboard/assessments", async (req, res) => {
   try {
+    const scope = await teacherScope(req);
     const { rows } = await pool.query(
       `SELECT a.id, a.class_id, c.name AS class_name, a.subject_id, sub.name AS subject_name,
               a.session_id, ses.session_name, ses.term, a.created_by_staff_id,
@@ -1218,7 +1407,7 @@ app.get("/api/dashboard/assessments", async (req, res) => {
        JOIN classes c ON c.id = a.class_id AND c.school_id = a.school_id
        JOIN subjects sub ON sub.id = a.subject_id AND sub.school_id = a.school_id
        JOIN academic_sessions ses ON ses.id = a.session_id AND ses.school_id = a.school_id
-       WHERE a.school_id = ${tenantIdSql(req)}
+       WHERE a.school_id = ${tenantIdSql(req)}${teacherAssessmentFilter(scope, "a.class_id", "a.subject_id")}
        ORDER BY a.created_at DESC, a.id DESC`
     );
     return res.json({ assessments: rows });
@@ -1248,6 +1437,8 @@ app.post("/api/dashboard/assessments", async (req, res) => {
   }
 
   try {
+    const scope = await teacherScope(req);
+    if (scope && !scope.canTeach(classId, subjectId)) return notAssigned(res);
     const { rows } = await pool.query(
       `INSERT INTO assessments
         (class_id, subject_id, session_id, created_by_staff_id, title, type, max_score, school_id)
@@ -1277,8 +1468,9 @@ app.get("/api/dashboard/scores", async (req, res) => {
     conditions.push(`${column} = $${values.length}`);
   }
   conditions.push(`ss.school_id = ${tenantIdSql(req)}`);
-  const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
   try {
+    const scope = await teacherScope(req);
+    const where = `WHERE ${conditions.join(" AND ")}${teacherAssessmentFilter(scope, "a.class_id", "a.subject_id")}`;
     const { rows } = await pool.query(
       `SELECT ss.*, st.admission_number, st.first_name, st.last_name,
               a.title AS assessment_title, a.type AS assessment_type, a.max_score
@@ -1315,13 +1507,15 @@ app.post("/api/dashboard/scores", async (req, res) => {
 
   try {
     const [assessmentResult, studentResult] = await Promise.all([
-      pool.query(`SELECT id, class_id, max_score FROM assessments WHERE id = $1 AND school_id = ${tenantIdSql(req)}`, [assessmentId]),
+      pool.query(`SELECT id, class_id, subject_id, max_score FROM assessments WHERE id = $1 AND school_id = ${tenantIdSql(req)}`, [assessmentId]),
       pool.query(`SELECT id, current_class_id FROM students WHERE id = $1 AND school_id = ${tenantIdSql(req)}`, [studentId]),
     ]);
     if (!assessmentResult.rows.length) return res.status(404).json({ error: "Assessment not found" });
     if (!studentResult.rows.length) return res.status(404).json({ error: "Student not found" });
     const assessment = assessmentResult.rows[0];
     const student = studentResult.rows[0];
+    const scope = await teacherScope(req);
+    if (scope && !scope.canTeach(assessment.class_id, assessment.subject_id)) return notAssigned(res);
     if (Number(student.current_class_id) !== Number(assessment.class_id)) {
       return res.status(400).json({ error: "Student is not assigned to the assessment class" });
     }
@@ -1364,6 +1558,8 @@ app.get("/api/dashboard/students/:id/results", async (req, res) => {
       [studentId]
     );
     if (!studentResult.rows.length) return res.status(404).json({ error: "Student not found" });
+    const scope = await teacherScope(req);
+    if (scope && !scope.isFormTeacher(studentResult.rows[0].current_class_id)) return notAssigned(res);
     const values = [studentId];
     const sessionCondition = sessionId ? " AND a.session_id = $2" : "";
     if (sessionId) values.push(sessionId);
@@ -1409,13 +1605,14 @@ app.get("/api/dashboard/students/:id/results", async (req, res) => {
 
 app.get("/api/dashboard/questions", async (req, res) => {
   try {
+    const scope = await teacherScope(req);
     const { rows } = await pool.query(
       `SELECT q.*, c.name AS class_name, sub.name AS subject_name, ses.session_name, ses.term
        FROM question_bank q
        JOIN classes c ON c.id = q.class_id AND c.school_id = q.school_id
        JOIN subjects sub ON sub.id = q.subject_id AND sub.school_id = q.school_id
        JOIN academic_sessions ses ON ses.id = q.session_id AND ses.school_id = q.school_id
-       WHERE q.school_id = ${tenantIdSql(req)}
+       WHERE q.school_id = ${tenantIdSql(req)}${teacherAssessmentFilter(scope, "q.class_id", "q.subject_id")}
        ORDER BY q.created_at DESC, q.id DESC`
     );
     return res.json({ questions: rows });
@@ -1450,6 +1647,8 @@ app.post("/api/dashboard/questions", async (req, res) => {
   }
 
   try {
+    const scope = await teacherScope(req);
+    if (scope && !scope.canTeach(classId, subjectId)) return notAssigned(res);
     const { rows } = await pool.query(
       `INSERT INTO question_bank
         (class_id, subject_id, session_id, assessment_type, question_text, options_json, correct_answer, created_by_staff_id, school_id)

@@ -86,6 +86,109 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     assert.equal(await status("admin", "PATCH", "/api/dashboard/staff", { id: tokens.admin.id, role: "owner" }), 403);
     assert.equal(await status("admin", "PATCH", "/api/dashboard/staff", { id: tokens.owner.id, status: "inactive" }), 404);
 
+    // Teachers: only the classes and subjects they are assigned; skills only for their own form class.
+    {
+      const post = (who, route, body) => call(A, "POST", route, { ...who, body });
+      const get = (who, route) => call(A, "GET", route, who);
+      const cls = async (name, level) => (await post(owner, "/api/dashboard/classes", { name, level })).class.id;
+      const primary = await cls("Primary 3", "Primary");
+      const ss1 = await cls("SS1 A", "Senior Secondary");
+      const ss2 = await cls("SS2 B", "Senior Secondary");
+      const sub = async (name, code) => (await post(owner, "/api/dashboard/subjects", { name, code })).subject.id;
+      const english = await sub("English", "ENG");
+      const physics = await sub("Physics", "PHY");
+      const ses = (await post(owner, "/api/dashboard/sessions", { session_name: "2026/2027", term: "First", is_current: true })).session.id;
+      const kid = async (adm, classId, guardian) => (await post(owner, "/api/dashboard/students", { admission_number: adm, first_name: adm, last_name: "Kid", current_class_id: classId, guardian_name: guardian })).student.id;
+      const kPrimary = await kid("P3-1", primary, "Mrs Secret");
+      const kSs1 = await kid("S1-1", ss1, "Mr Hidden");
+      const kSs2 = await kid("S2-1", ss2, "Dr Private");
+
+      const mkTeacher = async (code) => {
+        const made = await post(owner, "/api/dashboard/staff", { staff_code: code, first_name: code, last_name: "Teach", role: "teacher" });
+        await post(owner, `/api/dashboard/staff/${made.staff.id}/password`, { password: "password123" });
+        const login = await call(A, "POST", "/api/auth/login", { body: { staff_code: code, password: "password123" } });
+        return { id: made.staff.id, token: login.token };
+      };
+      const tForm = await mkTeacher("tform");   // class teacher of Primary 3
+      const tSub = await mkTeacher("tsub");     // teaches Physics in SS1 only, not a form teacher
+      const tNone = await mkTeacher("tnone");   // no assignment yet
+      const assign = (t, classId, subjectId) => post(owner, "/api/dashboard/teaching-assignments", { staff_id: t.id, class_id: classId, subject_id: subjectId });
+      assert.equal((await assign(tForm, primary, null)).status, 201);
+      assert.equal((await assign(tForm, primary, null)).status, 409, "duplicate");
+      assert.equal((await assign(tSub, ss1, physics)).status, 201);
+      assert.equal((await post({ token: tokens.bursar.token }, "/api/dashboard/teaching-assignments", { staff_id: tForm.id, class_id: primary, subject_id: null })).status, 403, "bursar cannot assign");
+      assert.equal((await post({ token: tForm.token }, "/api/dashboard/teaching-assignments", { staff_id: tForm.id, class_id: ss1, subject_id: null })).status, 403, "teacher cannot assign themselves");
+      assert.equal((await assign({ id: tokens.bursar.id }, primary, null)).status, 404, "only teachers can be assigned");
+
+      const mine = (t) => ({ token: t.token });
+      const subjectNames = async (t) => (await get(mine(t), "/api/dashboard/my-assignments")).assignments.map((a) => `${a.class_name}/${a.subject_name || "ALL"}`);
+      assert.deepEqual(await subjectNames(tForm), ["Primary 3/ALL"]);
+      assert.deepEqual(await subjectNames(tSub), ["SS1 A/Physics"]);
+      assert.deepEqual(await subjectNames(tNone), []);
+
+      // They only see their own classes and students, without guardian details.
+      assert.deepEqual((await get(mine(tForm), "/api/dashboard/classes")).classes.map((c) => c.name), ["Primary 3"]);
+      assert.deepEqual((await get(mine(tSub), "/api/dashboard/classes")).classes.map((c) => c.name), ["SS1 A"]);
+      assert.equal((await get(mine(tNone), "/api/dashboard/classes")).classes.length, 0);
+      const seen = (await get(mine(tForm), "/api/dashboard/students")).students;
+      assert.deepEqual(seen.map((x) => x.admission_number), ["P3-1"]);
+      assert.equal(seen[0].guardian_name, undefined);
+
+      const assessment = (who, classId, subjectId, title = "Test 1") => post(who, "/api/dashboard/assessments", { class_id: classId, subject_id: subjectId, session_id: ses, created_by_staff_id: who.id, title, type: "ca", max_score: 20 });
+      // The form teacher handles every subject of their class, but nothing outside it.
+      const formA = await assessment({ token: tForm.token, id: tForm.id }, primary, english);
+      assert.equal(formA.status, 201);
+      assert.equal((await assessment({ token: tForm.token, id: tForm.id }, primary, physics, "Sci")).status, 201);
+      assert.equal((await assessment({ token: tForm.token, id: tForm.id }, ss1, english)).status, 403);
+      // The subject teacher handles only Physics in SS1.
+      const phyA = await assessment({ token: tSub.token, id: tSub.id }, ss1, physics);
+      assert.equal(phyA.status, 201);
+      assert.equal((await assessment({ token: tSub.token, id: tSub.id }, ss1, english, "Eng")).status, 403, "other subject, same class");
+      assert.equal((await assessment({ token: tSub.token, id: tSub.id }, ss2, physics, "Phy2")).status, 403, "same subject, other class");
+      assert.equal((await assessment({ token: tNone.token, id: tNone.id }, primary, english)).status, 403, "unassigned teacher");
+      assert.equal((await post({ token: tSub.token }, "/api/dashboard/questions", { class_id: ss1, subject_id: english, session_id: ses, assessment_type: "ca", question_text: "Q?", correct_answer: "A", created_by_staff_id: tSub.id })).status, 403);
+      assert.equal((await post({ token: tSub.token }, "/api/dashboard/questions", { class_id: ss1, subject_id: physics, session_id: ses, assessment_type: "ca", question_text: "Q?", correct_answer: "A", created_by_staff_id: tSub.id })).status, 201);
+
+      // Scores: own assessments only, and they stay under the teacher's name.
+      const score = (t, assessmentId, studentId, value) => post({ token: t.token }, "/api/dashboard/scores", { assessment_id: assessmentId, student_id: studentId, score: value, recorded_by_staff_id: 999999 });
+      const ownerEnglish = (await post(owner, "/api/dashboard/assessments", { class_id: ss1, subject_id: english, session_id: ses, created_by_staff_id: tokens.owner.id, title: "Owner eng", type: "ca", max_score: 20 })).assessment;
+      assert.equal((await score(tSub, phyA.assessment.id, kSs1, 15)).status, 200);
+      assert.equal((await score(tSub, ownerEnglish.id, kSs1, 10)).status, 403, "assessment of a subject they do not teach");
+      assert.equal((await score(tForm, formA.assessment.id, kPrimary, 18)).status, 200);
+      assert.equal((await score(tForm, phyA.assessment.id, kSs1, 5)).status, 403, "another teacher's class");
+      assert.equal((await get(mine(tSub), "/api/dashboard/scores")).scores.length, 1);
+      assert.equal((await get(mine(tForm), "/api/dashboard/scores")).scores[0].recorded_by_staff_id, String(tForm.id));
+      assert.deepEqual((await get(mine(tSub), "/api/dashboard/assessments")).assessments.map((a) => a.title), ["Test 1"]);
+      assert.equal((await get(mine(tSub), "/api/dashboard/assessments")).assessments.length, 1);
+      assert.equal((await get(mine(tNone), "/api/dashboard/assessments")).assessments.length, 0);
+      assert.ok((await get(owner, "/api/dashboard/assessments")).assessments.length >= 4, "owner sees everything");
+      assert.equal((await get(mine(tForm), `/api/dashboard/students/${kPrimary}/results`)).status, 200);
+      assert.equal((await get(mine(tSub), `/api/dashboard/students/${kSs1}/results`)).status, 403, "results are for the form teacher");
+
+      // Skills and conduct: class teachers only, for students in their own class.
+      const skills = { student_id: kPrimary, session_id: ses, ratings: { psychomotor: { Handwriting: 4 }, affective: { Punctuality: 5 }, physical_health: { "Physical fitness": 3 } }, strengths: "Great at drawing" };
+      assert.equal((await post(mine(tForm), "/api/dashboard/skills", skills)).status, 200);
+      const back = await get(mine(tForm), `/api/dashboard/skills?student_id=${kPrimary}&session_id=${ses}`);
+      assert.equal(back.ratings.length, 3);
+      assert.equal(back.strengths, "Great at drawing");
+      assert.equal((await post(mine(tForm), "/api/dashboard/skills", { ...skills, ratings: { psychomotor: { Handwriting: 2 } } })).status, 200);
+      assert.equal((await get(mine(tForm), `/api/dashboard/skills?student_id=${kPrimary}&session_id=${ses}`)).ratings.find((r) => r.trait === "Handwriting").rating, 2, "updates in place");
+      assert.equal((await post(mine(tForm), "/api/dashboard/skills", { ...skills, ratings: { psychomotor: { Handwriting: 9 } } })).status, 400);
+      assert.equal((await post(mine(tForm), "/api/dashboard/skills", { ...skills, ratings: { psychomotor: { Juggling: 3 } } })).status, 400);
+      assert.equal((await post(mine(tSub), "/api/dashboard/skills", { ...skills, student_id: kSs1 })).status, 403, "subject teacher is not the form teacher");
+      assert.equal((await post(mine(tForm), "/api/dashboard/skills", { ...skills, student_id: kSs1 })).status, 403, "other class");
+      assert.equal((await post({ token: tokens.bursar.token }, "/api/dashboard/skills", skills)).status, 403);
+      assert.equal((await post(owner, "/api/dashboard/skills", { ...skills, student_id: kSs2 })).status, 200, "owner can record for any class");
+
+      // Removing an assignment takes the access away at once; another school's data is untouched.
+      const list = (await get(owner, "/api/dashboard/teaching-assignments")).assignments;
+      const phyAssign = list.find((a) => String(a.staff_id) === String(tSub.id));
+      assert.equal((await call(A, "DELETE", `/api/dashboard/teaching-assignments/${phyAssign.id}`, { token: tSub.token })).status, 403);
+      assert.equal((await call(B, "DELETE", `/api/dashboard/teaching-assignments/${phyAssign.id}`, { key: beta.admin_key })).status, 404);
+      assert.equal((await call(A, "DELETE", `/api/dashboard/teaching-assignments/${phyAssign.id}`, owner)).status, 200);
+      assert.equal((await assessment({ token: tSub.token, id: tSub.id }, ss1, physics, "Again")).status, 403);
+    }
+
     // Sign-in by key: developer, school owner, and the separation between them.
     const keyLogin = (host, key) => call(host, "POST", "/api/auth/key-login", { body: { key } });
     const dev = await keyLogin(A, "platform-key");

@@ -78,7 +78,7 @@ function fakeQuery(sql, values = []) {
     assessments.push(row);
     return Promise.resolve({ rows: [row] });
   }
-  if (query.startsWith("SELECT id, class_id, max_score FROM assessments WHERE id = $1")) {
+  if (query.startsWith("SELECT id, class_id, subject_id, max_score FROM assessments WHERE id = $1")) {
     const row = assessments.find((assessment) => assessment.id === values[0]);
     return Promise.resolve({ rows: row ? [row] : [] });
   }

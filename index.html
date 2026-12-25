@@ -151,10 +151,36 @@
           </table>
         </div>
       </section>
+
+      <section id="assignmentPanel" class="panel hidden">
+        <div class="panel-head profile-head">
+          <h2 id="assignmentTitle">Teaching assignments</h2>
+          <button type="button" id="assignmentClose" class="secondary small">Close</button>
+        </div>
+        <p class="muted">Nursery and primary: make the teacher the class teacher of a class. Secondary: add each subject they teach in a class; make them class teacher only for their own form class.</p>
+        <form id="assignmentForm" class="profile-form">
+          <label>Class<select id="assignmentClass" required></select></label>
+          <label>Role in that class
+            <select id="assignmentSubject">
+              <option value="">Class teacher (all subjects + skills records)</option>
+            </select>
+          </label>
+          <button type="submit">Add</button>
+        </form>
+        <p id="assignmentMessage" class="profile-message" aria-live="polite"></p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Class</th><th>Handles</th><th></th></tr></thead>
+          <tbody id="assignmentBody"><tr><td colspan="3" class="muted">No assignments yet.</td></tr></tbody>
+        </table></div>
+      </section>
     </section>
 
     <section id="academicsView" class="dashboard-view hidden" role="tabpanel">
       <p id="academicsLoadMessage" class="profile-message" aria-live="polite"></p>
+      <section class="panel" id="myAssignmentsPanel" data-roles="teacher">
+        <h2>My classes</h2>
+        <p id="myAssignmentsText" class="muted">Loading…</p>
+      </section>
       <section class="panel">
         <h2>Subjects</h2>
         <form id="subjectForm" class="profile-form" data-roles="owner admin">
@@ -265,6 +291,20 @@
           <thead><tr><th>Question</th><th>Class</th><th>Subject</th><th>Type</th><th>Options</th><th>Answer</th></tr></thead>
           <tbody id="questionsBody"><tr><td colspan="6" class="muted">No questions loaded.</td></tr></tbody>
         </table></div>
+      </section>
+
+      <section class="panel" id="skillsPanel" data-roles="owner admin teacher">
+        <h2>Skills &amp; conduct</h2>
+        <p class="muted">Psychomotor, affective and physical/health ratings (1 = poor, 5 = excellent), plus the student's strengths. Class teachers only.</p>
+        <form id="skillsForm" class="profile-form">
+          <label>Class<select id="skillsClass"></select></label>
+          <label>Session<select id="skillsSession" required></select></label>
+          <label>Student<select id="skillsStudent" required></select></label>
+          <div id="skillsGrid"></div>
+          <label>Strengths and comments<textarea id="skillsStrengths" maxlength="1000"></textarea></label>
+          <button type="submit">Save skills record</button>
+        </form>
+        <p id="skillsMessage" class="profile-message" aria-live="polite"></p>
       </section>
     </section>
 
