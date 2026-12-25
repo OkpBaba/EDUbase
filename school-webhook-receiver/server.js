@@ -12,7 +12,7 @@ const { sslFor } = require("./db-ssl");
 const PORT = Number(process.env.PORT) || 3000;
 const DATABASE_URL = process.env.DATABASE_URL;
 const WEBHOOK_SECRET = process.env.MONIEPOINT_WEBHOOK_SECRET || "";
-const ADMIN_API_KEY = process.env.ADMIN_API_KEY || "";
+const ADMIN_API_KEY = (process.env.ADMIN_API_KEY || "").trim();
 const TENANT_BASE_DOMAIN = (process.env.TENANT_BASE_DOMAIN || "").trim().toLowerCase().replace(/^\.+|\.+$/g, "");
 const LOCAL_DEFAULT_SCHOOL_ID = /^[1-9]\d*$/.test(process.env.LOCAL_DEFAULT_SCHOOL_ID || "")
   ? process.env.LOCAL_DEFAULT_SCHOOL_ID
