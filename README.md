@@ -25,6 +25,17 @@ Everyone starts at the sign-in page (`/`) and is sent to the right place:
 - **School owner:** the **Admin key** tab with the school's admin key, or their own staff login, opens `/dashboard`.
 - **Staff:** the **Staff** tab with staff code and password (set on the Staff tab by an owner or admin) opens
   `/dashboard` showing only what their role needs.
+### Creating schools and staff logins (developer only)
+Only the developer key can add a school. On `/platform`:
+1. **Add a school** with the owner's name. The page shows the school's admin key and the owner's staff code and
+   password, **once**. Download the CSV or write them down.
+2. Press **Staff** on a school's row to add staff (a staff code like `TCH01` is made for you), press
+   **Create logins for everyone without one** to make logins for staff the school added themselves, or
+   **New password** to replace one. Replacing a password signs that person out.
+School owners and admins can also add staff and reset passwords from their own **Staff** tab.
+Passwords are stored scrambled and cannot be looked up later. Staff codes ignore capital letters.
+A school other than the first needs its own address (see Deploying), and its people sign in there.
+
 Sessions last 12 hours and end on sign out. A new school admin key signs out anyone using the old one.
 
 | Role | Can use |

@@ -83,6 +83,9 @@ function fakeQuery(sql, values = []) {
   if (query.startsWith("SELECT id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at FROM staff")) {
     return Promise.resolve({ rows: [...staff] });
   }
+  if (query.startsWith("SELECT 1 FROM staff WHERE school_id")) {
+    return Promise.resolve({ rows: staff.filter((person) => person.staff_code.toLowerCase() === String(values[1]).toLowerCase()) });
+  }
   if (query.startsWith("INSERT INTO staff")) {
     if (staff.some((person) => person.staff_code === values[0])) {
       return Promise.reject(Object.assign(new Error("duplicate"), { code: "23505" }));

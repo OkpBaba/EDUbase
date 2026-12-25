@@ -17,6 +17,8 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
   for (let i = 0; i < 2; i += 1) execFileSync("node", ["migrate.js"], { cwd: root, env: process.env, stdio: "pipe" });
 
   const app = require("../server");
+  const { Pool } = require("pg");
+  const pool = new Pool({ connectionString: url });
   const server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
 
@@ -121,6 +123,50 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     assert.equal((await issue(2)).status, 409);
     assert.equal((await call(B, "POST", "/api/dashboard/store-issuances", { key: beta.admin_key, body: { ledger_entry_id: Number(entry.id), quantity: 1 } })).status, 404);
 
+    // Developer creates a school together with its owner, then the rest of the staff.
+    const G = "gamma.edu.test";
+    const gamma = await call(G, "POST", "/platform/schools", { ...platform, body: { slug: "gamma", name: "Gamma", owner: { first_name: "Ife", last_name: "Ade" } } });
+    assert.equal(gamma.status, 201);
+    assert.equal(gamma.owner_login.role, "owner");
+    assert.match(gamma.owner_login.password, /^[a-km-zA-HJ-NP-Z2-9]{10}$/, "readable generated password");
+    assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: gamma.owner_login.staff_code, password: gamma.owner_login.password } })).status, 200, "owner can sign in");
+    assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: gamma.owner_login.staff_code, password: "wrong" } })).status, 401);
+    assert.equal((await call("gamma2.edu.test", "POST", "/platform/schools", { ...platform, body: { slug: "gamma2", name: "G2", owner: { first_name: "", last_name: "X" } } })).status, 400, "owner needs a name");
+    assert.equal((await call(G, "GET", "/api/dashboard/students", { key: gamma.admin_key })).status, 200);
+    const stored = await pool.query("SELECT password_hash FROM staff WHERE school_id = $1", [gamma.school.id]);
+    assert.ok(stored.rows.every((r) => r.password_hash.startsWith("scrypt$") && !r.password_hash.includes(gamma.owner_login.password)), "password is stored scrambled");
+
+    const staffUrl = `/platform/schools/${gamma.school.id}/staff`;
+    const added = await call(G, "POST", staffUrl, { ...platform, body: { first_name: "Bayo", last_name: "Tella", role: "teacher" } });
+    assert.equal(added.status, 201);
+    assert.equal(added.login.staff_code, "TCH01");
+    assert.equal((await call(G, "POST", staffUrl, { ...platform, body: { first_name: "Dup", last_name: "Code", role: "bursar", staff_code: "tch01" } })).status, 409, "code already used");
+    assert.equal((await call(G, "POST", staffUrl, { ...platform, body: { first_name: "X", last_name: "Y", role: "janitor" } })).status, 400);
+    // A school owner adds staff without logins; the developer then makes them all at once.
+    const ownerSession = (await call(G, "POST", "/api/auth/login", { body: { staff_code: gamma.owner_login.staff_code, password: gamma.owner_login.password } })).token;
+    for (const [code, role] of [["B1", "bursar"], ["S1", "storekeeper"]]) {
+      assert.equal((await call(G, "POST", "/api/dashboard/staff", { token: ownerSession, body: { staff_code: code, first_name: code, last_name: "Staff", role } })).status, 201);
+    }
+    const bulk = await call(G, "POST", `/platform/schools/${gamma.school.id}/staff-logins`, { ...platform, body: {} });
+    assert.deepEqual(bulk.logins.map((l) => l.staff_code).sort(), ["B1", "S1"], "only people without a login");
+    for (const login of bulk.logins) {
+      assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: login.staff_code, password: login.password } })).status, 200, login.staff_code);
+    }
+    assert.deepEqual((await call(G, "POST", `/platform/schools/${gamma.school.id}/staff-logins`, { ...platform, body: {} })).logins, [], "nothing left to make");
+    // Reset: old password and old sessions stop working.
+    const reset = await call(G, "POST", `${staffUrl}/${added.login.id}/password`, { ...platform, body: {} });
+    assert.equal(reset.status, 200);
+    assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: "TCH01", password: added.login.password } })).status, 401, "old password");
+    assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: "TCH01", password: reset.login.password } })).status, 200, "new password");
+    assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: "tch01", password: reset.login.password } })).status, 200, "staff code ignores capital letters");
+    assert.equal((await call(G, "POST", `/platform/schools/${gamma.school.id}/staff/999999/password`, { ...platform, body: {} })).status, 404);
+    // Nobody inside a school can reach the developer tools.
+    for (const token of [ownerSession, bulk.logins[0] && (await call(G, "POST", "/api/auth/login", { body: { staff_code: "B1", password: bulk.logins[0].password } })).token]) {
+      assert.equal((await call(G, "GET", staffUrl, { token })).status, 401);
+      assert.equal((await call(G, "POST", "/platform/schools", { token, body: { slug: "sneaky", name: "S" } })).status, 401);
+    }
+    assert.equal((await call(G, "GET", staffUrl, { key: gamma.admin_key })).status, 403, "a school key is not the platform key");
+
     for (const route of ["/api/dashboard/tickets", "/api/dashboard/overview", "/api/dashboard/reconciliation", "/api/dashboard/deliveries"]) {
       assert.equal((await call(A, "GET", route, owner)).status, 200, route);
     }
@@ -134,5 +180,6 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
   } finally {
     server.close();
     server.closeAllConnections();
+    await pool.end();
   }
 });

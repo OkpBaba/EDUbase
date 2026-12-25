@@ -1048,6 +1048,10 @@ app.post("/api/dashboard/staff", async (req, res) => {
   }
 
   try {
+    // TCH01 and tch01 are the same code.
+    const sameCode = await pool.query(
+      "SELECT 1 FROM staff WHERE school_id = $1 AND lower(staff_code) = lower($2)", [req.schoolId, staffCode]);
+    if (sameCode.rows.length) return res.status(409).json({ error: "That staff code is already used in this school" });
     const { rows } = await pool.query(
       `INSERT INTO staff (staff_code, first_name, last_name, role, email, phone, status, school_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, ${tenantIdSql(req)})

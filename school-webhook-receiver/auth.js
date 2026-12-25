@@ -175,7 +175,9 @@ function createAuth({ pool, requireAdminKey, requirePlatformAdminKey }) {
     attempts.set(key, current);
     try {
       const { rows } = await pool.query(
-        "SELECT id, role, first_name, last_name, password_hash FROM staff WHERE school_id = $1 AND staff_code = $2 AND status = 'active'",
+        `SELECT id, role, first_name, last_name, password_hash FROM staff
+         WHERE school_id = $1 AND lower(staff_code) = lower($2) AND status = 'active'
+         ORDER BY (staff_code = $2) DESC, id LIMIT 1`,
         [req.schoolId, code]
       );
       if (!(await checkPassword(password, rows[0]?.password_hash))) {

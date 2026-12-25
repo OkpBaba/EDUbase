@@ -315,3 +315,4 @@ body[data-role="storekeeper"] [data-receipt], body[data-role="storekeeper"] [dat
 .hidden { display: none !important; }
 body.locked .topbar, body.locked main, body.locked .container { visibility: hidden; }
 .header-actions { display: flex; gap: 0.6rem; align-items: center; }
+.mono { font-family: ui-monospace, Menlo, Consolas, monospace; letter-spacing: 0.03em; }
