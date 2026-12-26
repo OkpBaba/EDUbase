@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EDUBASE — School</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="locked">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">EB</span><div><h1 id="schoolHeading">School</h1><p>Developer area</p></div></div>
+    <div class="header-actions"><span class="badge">Developer</span><button id="signOutBtn" class="secondary" type="button">Sign out</button></div>
+  </header>
+  <main class="container">
+    <p><a href="/platform">← All schools</a></p>
+    <p id="pageMessage" class="profile-message" aria-live="polite"></p>
+
+    <section class="panel">
+      <h2>School details</h2>
+      <div class="table-wrap"><table>
+        <tbody>
+          <tr><th>Sign-in address</th><td id="schoolAddress"></td></tr>
+          <tr><th>Admin key</th><td id="schoolAdminKey"></td></tr>
+          <tr><th>Webhook secret</th><td id="schoolWebhook"></td></tr>
+        </tbody>
+      </table></div>
+      <div class="action-group">
+        <button id="newAdminKey" class="secondary" type="button">New admin key</button>
+        <button id="setWebhook" class="secondary" type="button">Set webhook secret</button>
+      </div>
+      <div id="adminKeyBox" class="hidden">
+        <p class="modal-sub">Copy this key now. It is shown only once.</p>
+        <p id="adminKeyLine" class="results-summary mono"></p>
+        <button id="clearAdminKey" class="secondary" type="button">I have saved it, clear</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Add staff</h2>
+      <p class="modal-sub">Type the password yourself and give it to the person. Owners and admins can change it later.</p>
+      <form id="staffForm" class="profile-form">
+        <label>First name<input name="first_name" required /></label>
+        <label>Last name<input name="last_name" required /></label>
+        <label>Role<select name="role" required>
+          <option value="teacher">Teacher</option><option value="bursar">Bursar</option><option value="storekeeper">Storekeeper</option>
+          <option value="admin">Admin</option><option value="owner">Owner</option>
+        </select></label>
+        <label>Staff code (optional)<input name="staff_code" placeholder="made for you if empty" /></label>
+        <label>Password (at least 8 characters)<input name="password" type="password" minlength="8" required autocomplete="new-password" /></label>
+        <label>Confirm password<input name="password_confirm" type="password" minlength="8" required autocomplete="new-password" /></label>
+        <button type="submit">Add staff and set password</button>
+      </form>
+      <p id="staffMessage" class="profile-message" aria-live="polite"></p>
+    </section>
+
+    <section class="panel">
+      <h2>Staff</h2>
+      <form id="passwordForm" class="profile-form">
+        <h3>Set a password</h3>
+        <label>Staff member<select name="staff_id" id="passwordStaff" required></select></label>
+        <label>New password (at least 8 characters)<input name="password" type="password" minlength="8" required autocomplete="new-password" /></label>
+        <label>Confirm new password<input name="password_confirm" type="password" minlength="8" required autocomplete="new-password" /></label>
+        <button type="submit">Save password</button>
+      </form>
+      <p id="passwordMessage" class="profile-message" aria-live="polite"></p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Name</th><th>Role</th><th>Staff code</th><th>Login</th></tr></thead>
+        <tbody id="staffBody"><tr><td colspan="4" class="muted">Loading staff...</td></tr></tbody>
+      </table></div>
+    </section>
+  </main>
+  <script src="school.js"></script>
+</body>
+</html>

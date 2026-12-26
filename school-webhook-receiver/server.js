@@ -2327,6 +2327,8 @@ for (const [route, file] of [
   ["/styles.css", "styles.css"],
   ["/platform", "platform.html"],
   ["/platform.js", "platform.js"],
+  ["/platform/school", "school.html"],
+  ["/school.js", "school.js"],
 ]) {
   app.get(route, (req, res) => res.sendFile(path.join(FRONTEND_DIR, file)));
 }

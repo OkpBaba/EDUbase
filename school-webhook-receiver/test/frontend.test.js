@@ -6,12 +6,12 @@ const path = require("node:path");
 process.env.DATABASE_URL ||= "postgres://test:test@127.0.0.1:1/test";
 const app = require("../server");
 
-test("only the three frontend files are served", async () => {
+test("only the frontend files are served", async () => {
   const server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    for (const file of ["/", "/login", "/login.js", "/dashboard", "/index.html", "/script.js", "/styles.css", "/platform", "/platform.js"]) {
+    for (const file of ["/", "/login", "/login.js", "/dashboard", "/index.html", "/script.js", "/styles.css", "/platform", "/platform.js", "/platform/school", "/school.js"]) {
       assert.equal((await fetch(base + file)).status, 200, file);
     }
     const front = await (await fetch(base + "/")).text();

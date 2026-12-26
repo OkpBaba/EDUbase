@@ -14,31 +14,27 @@
   <main class="container">
     <section class="panel">
       <h2>Add a school</h2>
-      <p class="modal-sub">Only you can add schools. The school's owner gets a login straight away.</p>
+      <p class="modal-sub">Only you can add schools. Choose the owner's password yourself; it is never shown back to you.</p>
       <form id="schoolForm" class="profile-form">
         <label>School name<input name="name" required /></label>
         <label>Web address<input name="slug" required pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?" placeholder="e.g. greenfield" /></label>
         <label>Owner first name<input name="owner_first_name" required /></label>
         <label>Owner last name<input name="owner_last_name" required /></label>
         <label>Owner email (optional)<input name="owner_email" type="email" /></label>
+        <label>Owner staff code (optional)<input name="owner_staff_code" placeholder="made for you if empty" /></label>
+        <label>Owner password (at least 8 characters)<input name="owner_password" type="password" minlength="8" required autocomplete="new-password" /></label>
+        <label>Confirm owner password<input name="owner_password_confirm" type="password" minlength="8" required autocomplete="new-password" /></label>
         <label>Webhook secret (optional)<input name="webhook_secret" type="password" autocomplete="off" /></label>
         <button type="submit">Add school</button>
       </form>
       <p id="platformMessage" class="profile-message" aria-live="polite"></p>
     </section>
 
-    <section id="credentialsPanel" class="panel hidden" aria-live="polite">
-      <h2>New logins: copy these now</h2>
-      <p class="modal-sub">Passwords are shown only once and cannot be looked up later. Download the sheet or write them down before leaving this page.</p>
-      <p id="adminKeyLine" class="results-summary"></p>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Name</th><th>Role</th><th>Staff code</th><th>Password</th></tr></thead>
-        <tbody id="credentialsBody"></tbody>
-      </table></div>
-      <div class="action-group">
-        <button id="downloadCredentials" type="button">Download as CSV</button>
-        <button id="clearCredentials" class="secondary" type="button">I have saved them, clear</button>
-      </div>
+    <section id="adminKeyPanel" class="panel hidden" aria-live="polite">
+      <h2>New admin key: copy it now</h2>
+      <p class="modal-sub">The key is shown only once. Give it to the school owner and keep it somewhere safe.</p>
+      <p id="adminKeyLine" class="results-summary mono"></p>
+      <button id="clearAdminKey" class="secondary" type="button">I have saved it, clear</button>
     </section>
 
     <section class="panel">
@@ -46,28 +42,6 @@
       <div class="table-wrap"><table>
         <thead><tr><th>Name</th><th>Address</th><th>Admin key</th><th>Webhook secret</th><th>Actions</th></tr></thead>
         <tbody id="schoolsBody"><tr><td colspan="5" class="muted">Loading schools...</td></tr></tbody>
-      </table></div>
-    </section>
-
-    <section id="staffPanel" class="panel hidden">
-      <h2 id="staffTitle">Staff</h2>
-      <form id="staffForm" class="profile-form">
-        <label>First name<input name="first_name" required /></label>
-        <label>Last name<input name="last_name" required /></label>
-        <label>Role<select name="role" required>
-          <option value="teacher">Teacher</option><option value="bursar">Bursar</option><option value="storekeeper">Storekeeper</option>
-          <option value="admin">Admin</option><option value="owner">Owner</option>
-        </select></label>
-        <label>Staff code (optional)<input name="staff_code" placeholder="made for you if empty" /></label>
-        <button type="submit">Add staff and make login</button>
-      </form>
-      <div class="action-group">
-        <button id="bulkLogins" class="secondary" type="button">Create logins for everyone without one</button>
-      </div>
-      <p id="staffMessage" class="profile-message" aria-live="polite"></p>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Name</th><th>Role</th><th>Staff code</th><th>Login</th><th>Actions</th></tr></thead>
-        <tbody id="staffBody"></tbody>
       </table></div>
     </section>
   </main>

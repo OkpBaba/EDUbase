@@ -226,48 +226,50 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     assert.equal((await issue(2)).status, 409);
     assert.equal((await call(B, "POST", "/api/dashboard/store-issuances", { key: beta.admin_key, body: { ledger_entry_id: Number(entry.id), quantity: 1 } })).status, 404);
 
-    // Developer creates a school together with its owner, then the rest of the staff.
+    // Developer creates a school with an owner whose password the developer chooses.
     const G = "gamma.edu.test";
-    const gamma = await call(G, "POST", "/platform/schools", { ...platform, body: { slug: "gamma", name: "Gamma", owner: { first_name: "Ife", last_name: "Ade" } } });
+    const weak = await call(G, "POST", "/platform/schools", { ...platform, body: { slug: "gamma", name: "Gamma", owner: { first_name: "Ife", last_name: "Ade", password: "short" } } });
+    assert.equal(weak.status, 400, "short password refused");
+    const missing = await call(G, "POST", "/platform/schools", { ...platform, body: { slug: "gamma", name: "Gamma", owner: { first_name: "Ife", last_name: "Ade" } } });
+    assert.equal(missing.status, 400, "owner password required");
+    const gamma = await call(G, "POST", "/platform/schools", { ...platform, body: { slug: "gamma", name: "Gamma", owner: { first_name: "Ife", last_name: "Ade", password: "Owner-Pass-1" } } });
     assert.equal(gamma.status, 201);
     assert.equal(gamma.owner_login.role, "owner");
-    assert.match(gamma.owner_login.password, /^[a-km-zA-HJ-NP-Z2-9]{10}$/, "readable generated password");
-    assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: gamma.owner_login.staff_code, password: gamma.owner_login.password } })).status, 200, "owner can sign in");
-    assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: gamma.owner_login.staff_code, password: "wrong" } })).status, 401);
-    assert.equal((await call("gamma2.edu.test", "POST", "/platform/schools", { ...platform, body: { slug: "gamma2", name: "G2", owner: { first_name: "", last_name: "X" } } })).status, 400, "owner needs a name");
+    assert.equal(gamma.owner_login.password, undefined, "the developer's own password is never sent back");
+    assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: gamma.owner_login.staff_code, password: "Owner-Pass-1" } })).status, 200, "owner signs in with the chosen password");
+    const wrong = await call(G, "POST", "/api/auth/login", { body: { staff_code: gamma.owner_login.staff_code, password: "wrong" } });
+    assert.equal(wrong.status, 401);
+    assert.match(wrong.error, /own sign-in address/, "the error points at the school address");
+    assert.equal((await call("gamma2.edu.test", "POST", "/platform/schools", { ...platform, body: { slug: "gamma2", name: "G2", owner: { first_name: "", last_name: "X", password: "Owner-Pass-1" } } })).status, 400, "owner needs a name");
     assert.equal((await call(G, "GET", "/api/dashboard/students", { key: gamma.admin_key })).status, 200);
     const stored = await pool.query("SELECT password_hash FROM staff WHERE school_id = $1", [gamma.school.id]);
-    assert.ok(stored.rows.every((r) => r.password_hash.startsWith("scrypt$") && !r.password_hash.includes(gamma.owner_login.password)), "password is stored scrambled");
+    assert.ok(stored.rows.every((r) => r.password_hash.startsWith("scrypt$") && !r.password_hash.includes("Owner-Pass-1")), "password is stored scrambled");
 
     const staffUrl = `/platform/schools/${gamma.school.id}/staff`;
-    const added = await call(G, "POST", staffUrl, { ...platform, body: { first_name: "Bayo", last_name: "Tella", role: "teacher" } });
+    assert.equal((await call(G, "POST", staffUrl, { ...platform, body: { first_name: "Bayo", last_name: "Tella", role: "teacher" } })).status, 400, "password required for new staff");
+    const added = await call(G, "POST", staffUrl, { ...platform, body: { first_name: "Bayo", last_name: "Tella", role: "teacher", password: "Teach-Pass-1" } });
     assert.equal(added.status, 201);
     assert.equal(added.login.staff_code, "TCH01");
-    assert.equal((await call(G, "POST", staffUrl, { ...platform, body: { first_name: "Dup", last_name: "Code", role: "bursar", staff_code: "tch01" } })).status, 409, "code already used");
-    assert.equal((await call(G, "POST", staffUrl, { ...platform, body: { first_name: "X", last_name: "Y", role: "janitor" } })).status, 400);
-    // A school owner adds staff without logins; the developer then makes them all at once.
-    const ownerSession = (await call(G, "POST", "/api/auth/login", { body: { staff_code: gamma.owner_login.staff_code, password: gamma.owner_login.password } })).token;
-    for (const [code, role] of [["B1", "bursar"], ["S1", "storekeeper"]]) {
-      assert.equal((await call(G, "POST", "/api/dashboard/staff", { token: ownerSession, body: { staff_code: code, first_name: code, last_name: "Staff", role } })).status, 201);
-    }
-    const bulk = await call(G, "POST", `/platform/schools/${gamma.school.id}/staff-logins`, { ...platform, body: {} });
-    assert.deepEqual(bulk.logins.map((l) => l.staff_code).sort(), ["B1", "S1"], "only people without a login");
-    for (const login of bulk.logins) {
-      assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: login.staff_code, password: login.password } })).status, 200, login.staff_code);
-    }
-    assert.deepEqual((await call(G, "POST", `/platform/schools/${gamma.school.id}/staff-logins`, { ...platform, body: {} })).logins, [], "nothing left to make");
+    assert.equal(added.login.password, undefined);
+    assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: "TCH01", password: "Teach-Pass-1" } })).status, 200, "chosen password works");
+    assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: "tch01", password: " Teach-Pass-1" } })).status, 401, "passwords are exact");
+    assert.equal((await call(G, "POST", staffUrl, { ...platform, body: { first_name: "Dup", last_name: "Code", role: "bursar", staff_code: "tch01", password: "Bursar-Pass-1" } })).status, 409, "code already used");
+    assert.equal((await call(G, "POST", staffUrl, { ...platform, body: { first_name: "X", last_name: "Y", role: "janitor", password: "Janitor-Pass-1" } })).status, 400);
+    // A school owner adds staff with their own password; the developer can still reset any password.
+    const ownerSession = (await call(G, "POST", "/api/auth/login", { body: { staff_code: gamma.owner_login.staff_code, password: "Owner-Pass-1" } })).token;
+    assert.equal((await call(G, "POST", "/api/dashboard/staff", { token: ownerSession, body: { staff_code: "B1", first_name: "B1", last_name: "Staff", role: "bursar" } })).status, 201);
+    assert.equal((await call(G, "POST", "/api/dashboard/staff/999999/password", { token: ownerSession, body: { password: "Ignored-1" } })).status, 404);
+    assert.equal((await call(G, "POST", "/platform/schools/" + gamma.school.id + "/staff-logins", { ...platform, body: {} })).status, 404, "generated bulk logins are gone");
     // Reset: old password and old sessions stop working.
-    const reset = await call(G, "POST", `${staffUrl}/${added.login.id}/password`, { ...platform, body: {} });
+    const reset = await call(G, "POST", `${staffUrl}/${added.login.id}/password`, { ...platform, body: { password: "Teach-Pass-2" } });
     assert.equal(reset.status, 200);
-    assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: "TCH01", password: added.login.password } })).status, 401, "old password");
-    assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: "TCH01", password: reset.login.password } })).status, 200, "new password");
-    assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: "tch01", password: reset.login.password } })).status, 200, "staff code ignores capital letters");
-    assert.equal((await call(G, "POST", `/platform/schools/${gamma.school.id}/staff/999999/password`, { ...platform, body: {} })).status, 404);
+    assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: "TCH01", password: "Teach-Pass-1" } })).status, 401, "old password");
+    assert.equal((await call(G, "POST", "/api/auth/login", { body: { staff_code: "TCH01", password: "Teach-Pass-2" } })).status, 200, "new password");
+    assert.equal((await call(G, "POST", `${staffUrl}/${added.login.id}/password`, { ...platform, body: { password: "short" } })).status, 400, "reset needs a valid password");
+    assert.equal((await call(G, "POST", `${staffUrl}/999999/password`, { ...platform, body: { password: "Teach-Pass-3" } })).status, 404);
     // Nobody inside a school can reach the developer tools.
-    for (const token of [ownerSession, bulk.logins[0] && (await call(G, "POST", "/api/auth/login", { body: { staff_code: "B1", password: bulk.logins[0].password } })).token]) {
-      assert.equal((await call(G, "GET", staffUrl, { token })).status, 401);
-      assert.equal((await call(G, "POST", "/platform/schools", { token, body: { slug: "sneaky", name: "S" } })).status, 401);
-    }
+    assert.equal((await call(G, "GET", staffUrl, { token: ownerSession })).status, 401);
+    assert.equal((await call(G, "POST", "/platform/schools", { token: ownerSession, body: { slug: "sneaky", name: "S" } })).status, 401);
     assert.equal((await call(G, "GET", staffUrl, { key: gamma.admin_key })).status, 403, "a school key is not the platform key");
 
     for (const route of ["/api/dashboard/tickets", "/api/dashboard/overview", "/api/dashboard/reconciliation", "/api/dashboard/deliveries"]) {

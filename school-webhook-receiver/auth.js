@@ -184,7 +184,7 @@ function createAuth({ pool, requireAdminKey, requirePlatformAdminKey }) {
         [req.schoolId, code]
       );
       if (!(await checkPassword(password, rows[0]?.password_hash))) {
-        return res.status(401).json({ error: "Wrong staff code or password" });
+        return res.status(401).json({ error: "Wrong staff code or password. Check the code and password, and that you are on your school's own sign-in address." });
       }
       attempts.delete(key);
       const token = await createSession("staff", req.schoolId, rows[0].id);

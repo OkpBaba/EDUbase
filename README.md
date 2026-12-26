@@ -27,13 +27,13 @@ Everyone starts at the sign-in page (`/`) and is sent to the right place:
   `/dashboard` showing only what their role needs.
 ### Creating schools and staff logins (developer only)
 Only the developer key can add a school. On `/platform`:
-1. **Add a school** with the owner's name. The page shows the school's admin key and the owner's staff code and
-   password, **once**. Download the CSV or write them down.
-2. Press **Staff** on a school's row to add staff (a staff code like `TCH01` is made for you), press
-   **Create logins for everyone without one** to make logins for staff the school added themselves, or
-   **New password** to replace one. Replacing a password signs that person out.
+1. **Add a school** with the owner's name and a password you choose (at least 8 characters, typed twice).
+   The school's admin key is shown once. Write it down or give it to the owner.
+2. Press **Open** on a school's row. That page has the school's address, admin key and webhook secret, the
+   **Add staff** form (you choose each person's password), and a **Set a password** form for changing one.
+   Replacing a password signs that person out.
 School owners and admins can also add staff and reset passwords from their own **Staff** tab.
-Passwords are stored scrambled and cannot be looked up later. Staff codes ignore capital letters.
+Passwords are stored scrambled and cannot be looked up later, so write down the ones you choose. Staff codes ignore capital letters.
 A school other than the first needs its own address (see Deploying), and its people sign in there.
 
 Sessions last 12 hours and end on sign out. A new school admin key signs out anyone using the old one.
