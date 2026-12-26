@@ -52,7 +52,13 @@ async function loadSchool() {
   if (!school) throw new Error("School not found. Go back to the schools list.");
   $("schoolHeading").textContent = school.name;
   document.title = `EDUBASE — ${school.name}`;
-  $("schoolAddress").textContent = addressOf();
+  const port = window.location.port ? `:${window.location.port}` : "";
+  const link = document.createElement("a");
+  link.href = `${window.location.protocol}//${addressOf()}${port}/`;
+  link.target = "_blank";
+  link.rel = "noopener";
+  link.textContent = `${addressOf()} (open sign-in page)`;
+  $("schoolAddress").replaceChildren(link);
   $("schoolAdminKey").textContent = school.has_admin_key ? "Set" : "Not set";
   $("schoolWebhook").textContent = school.has_webhook_secret ? "Set" : "Not set";
 }

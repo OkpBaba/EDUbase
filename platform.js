@@ -52,7 +52,8 @@ async function load() {
     name.replaceChildren(link);
     const address = cell(row, "");
     const sign = document.createElement("a");
-    sign.href = domain && school.slug !== "default" ? `${window.location.protocol}//${addressOf(school)}/` : "/";
+    const port = window.location.port ? `:${window.location.port}` : "";
+    sign.href = domain && school.slug !== "default" ? `${window.location.protocol}//${addressOf(school)}${port}/` : "/";
     sign.target = "_blank";
     sign.rel = "noopener";
     sign.textContent = addressOf(school);

@@ -32,7 +32,7 @@ async function submit(event, url, body, failure) {
     const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new Error(response.status === 404 ? "This address is not set up for a school." : response.status === 429 ? result.error : failure);
+      throw new Error(response.status === 404 ? "This address is not set up for a school." : result.error || failure);
     }
     saveSession(result);
     window.location.replace(destination(result.area));
@@ -72,7 +72,11 @@ async function applySchoolPage() {
       $("footerNote").classList.remove("hidden");
     }
     const root = document.documentElement.style;
-    if (/^#[0-9a-fA-F]{6}$/.test(page.primary_color || "")) root.setProperty("--gold", page.primary_color);
+    if (/^#[0-9a-fA-F]{6}$/.test(page.primary_color || "")) {
+      root.setProperty("--gold", page.primary_color);
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(page.primary_color.slice(i, i + 2), 16));
+      root.setProperty("--gold-soft", `rgba(${r}, ${g}, ${b}, 0.14)`);
+    }
     if (/^#[0-9a-fA-F]{6}$/.test(page.background_color || "")) root.setProperty("--bg", page.background_color);
   } catch {
     // Keep the default page if the school's settings cannot be loaded.
