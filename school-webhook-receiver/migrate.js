@@ -1,81 +1,39 @@
-const crypto = require("crypto");
+// Applies schema.sql and every file in migrations/ once, in order.  Usage: npm run migrate
 const fs = require("fs");
 const path = require("path");
-const { Pool } = require("pg");
+const { Client } = require("pg");
 require("dotenv").config();
+const { sslFor } = require("./db-ssl");
 
-const databaseUrl = process.env.DATABASE_URL;
-const defaultSchoolAdminKey = process.env.DEFAULT_SCHOOL_ADMIN_API_KEY;
-
-if (!databaseUrl) {
-  console.error("Missing DATABASE_URL.");
-  process.exit(1);
-}
-
-if (!defaultSchoolAdminKey) {
-  console.error("Missing DEFAULT_SCHOOL_ADMIN_API_KEY.");
-  process.exit(1);
-}
-
-const isHostedPostgres =
-  databaseUrl.includes("render.com") ||
-  databaseUrl.includes("sslmode=require") ||
-  process.env.NODE_ENV === "production";
-
-const pool = new Pool({
-  connectionString: databaseUrl,
-  ssl: isHostedPostgres ? { rejectUnauthorized: false } : false,
-});
-
-async function run() {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS edubase_schema_migrations (
-      name TEXT PRIMARY KEY,
-      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `);
-
-  const migrationFiles = [
+async function main() {
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error("Missing DATABASE_URL");
+  const files = [
     "schema.sql",
-    ...fs.readdirSync(path.join(__dirname, "migrations"))
-      .filter((name) => /^\d+.*\.sql$/.test(name))
-      .sort()
-      .map((name) => path.join("migrations", name)),
+    ...fs.readdirSync(path.join(__dirname, "migrations")).filter((f) => f.endsWith(".sql")).sort()
+      .map((f) => `migrations/${f}`),
   ];
-
-  for (const file of migrationFiles) {
-    const name = file.replace(/\\/g, "/");
-    const { rows } = await pool.query(
-      "SELECT 1 FROM edubase_schema_migrations WHERE name = $1",
-      [name]
+  const client = new Client({ connectionString: url, ssl: sslFor(url) });
+  await client.connect();
+  try {
+    await client.query("SELECT pg_advisory_lock(727274)");
+    await client.query(
+      "CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
     );
-    if (rows.length) continue;
-
-    const sql = fs.readFileSync(path.join(__dirname, file), "utf8");
-    await pool.query(sql);
-    await pool.query(
-      "INSERT INTO edubase_schema_migrations (name) VALUES ($1)",
-      [name]
-    );
-    console.log(`Applied database migration: ${name}`);
-  }
-
-  const adminKeyHash = `sha256:${crypto
-    .createHash("sha256")
-    .update(defaultSchoolAdminKey, "utf8")
-    .digest("hex")}`;
-  const { rowCount } = await pool.query(
-    "UPDATE schools SET admin_api_key_hash = $1 WHERE slug = 'default'",
-    [adminKeyHash]
-  );
-  if (rowCount !== 1) {
-    throw new Error("Could not configure the default school's admin key.");
+    const done = new Set((await client.query("SELECT name FROM schema_migrations")).rows.map((r) => r.name));
+    for (const file of files) {
+      if (done.has(file)) continue;
+      await client.query(fs.readFileSync(path.join(__dirname, file), "utf8"));
+      await client.query("INSERT INTO schema_migrations (name) VALUES ($1)", [file]);
+      console.log(`Applied ${file}`);
+    }
+    console.log("Database is up to date.");
+  } finally {
+    await client.end();
   }
 }
 
-run()
-  .catch((err) => {
-    console.error("Database migration failed:", err.message);
-    process.exitCode = 1;
-  })
-  .finally(() => pool.end());
+main().catch((err) => {
+  console.error("Migration failed:", err.message);
+  process.exit(1);
+});

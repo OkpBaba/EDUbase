@@ -13,6 +13,16 @@ if (!SECRET) {
   process.exit(1);
 }
 
+function isLocalDatabase(url) {
+  try {
+    const parsed = new URL(url);
+    // A ?host= parameter overrides the URL's host, so it is never treated as local.
+    return ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname) && !parsed.searchParams.has("host");
+  } catch {
+    return false;
+  }
+}
+
 function makeRequest(headers) {
   return {
     header(name) {
@@ -97,81 +107,86 @@ async function run() {
     }
   }
 
-  let httpServer;
-  try {
-    httpServer = await new Promise((resolve) => {
-      const server = app.listen(0, "127.0.0.1", () => resolve(server));
-    });
-    let authenticationLog;
-    const originalWarn = console.warn;
-    console.warn = (message, details) => {
-      authenticationLog = { message, details };
-    };
+  // The route checks write rows that cannot be deleted, so they only run against a local database.
+  if (isLocalDatabase(DATABASE_URL)) {
+    let httpServer;
     try {
-      const response = await fetch(`http://127.0.0.1:${httpServer.address().port}/webhooks/moniepoint`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: rawBody,
+      httpServer = await new Promise((resolve) => {
+        const server = app.listen(0, "127.0.0.1", () => resolve(server));
       });
-      assert.equal(response.status, 401);
-      assert.equal(authenticationLog.message, "Webhook authentication rejected");
-      assert.equal(authenticationLog.details.header, "monnify-signature|x-moniepoint-signature|x-signature|signature");
-      assert.equal(authenticationLog.details.reason, "signature-header-missing");
-      assert.equal(JSON.stringify(authenticationLog).includes(SECRET), false);
-      passed += 1;
-      console.log("PASS: Express raw-body route returns safe diagnostic on unsigned request");
+      let authenticationLog;
+      const originalWarn = console.warn;
+      console.warn = (message, details) => {
+        authenticationLog = { message, details };
+      };
+      try {
+        const response = await fetch(`http://127.0.0.1:${httpServer.address().port}/webhooks/moniepoint`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: rawBody,
+        });
+        assert.equal(response.status, 401);
+        assert.equal(authenticationLog.message, "Webhook authentication rejected");
+        assert.equal(authenticationLog.details.header, "monnify-signature|x-moniepoint-signature|x-signature|signature");
+        assert.equal(authenticationLog.details.reason, "signature-header-missing");
+        assert.equal(JSON.stringify(authenticationLog).includes(SECRET), false);
+        passed += 1;
+        console.log("PASS: Express raw-body route returns safe diagnostic on unsigned request");
 
-      const testReference = `TEST-REF-VERIFY-${Date.now()}`;
-      const successBody = Buffer.from(JSON.stringify({
-        eventType: "SUCCESSFUL_TRANSACTION",
-        eventData: {
-          transactionReference: testReference,
-          paymentReference: testReference,
-          amountPaid: 125,
-          currency: "NGN",
-          paymentStatus: "PAID",
-          paymentMethod: "POS_TRANSFER",
-          customer: { name: "Webhook Verification", email: "verify@example.invalid" },
-        },
-      }), "utf8");
-      const successSignature = sign(successBody, "sha512");
-      const successResponse = await fetch(`http://127.0.0.1:${httpServer.address().port}/webhooks/moniepoint`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "monnify-signature": successSignature,
-        },
-        body: successBody,
-      });
-      const successData = await successResponse.json();
-      assert.equal(successResponse.status, 200);
-      assert.equal(successData.status, "ticket_created");
+        const testReference = `TEST-REF-VERIFY-${Date.now()}`;
+        const successBody = Buffer.from(JSON.stringify({
+          eventType: "SUCCESSFUL_TRANSACTION",
+          eventData: {
+            transactionReference: testReference,
+            paymentReference: testReference,
+            amountPaid: 125,
+            currency: "NGN",
+            paymentStatus: "PAID",
+            paymentMethod: "POS_TRANSFER",
+            customer: { name: "Webhook Verification", email: "verify@example.invalid" },
+          },
+        }), "utf8");
+        const successSignature = sign(successBody, "sha512");
+        const successResponse = await fetch(`http://127.0.0.1:${httpServer.address().port}/webhooks/moniepoint`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "monnify-signature": successSignature,
+          },
+          body: successBody,
+        });
+        const successData = await successResponse.json();
+        assert.equal(successResponse.status, 200);
+        assert.equal(successData.status, "ticket_created");
 
-      const duplicateResponse = await fetch(`http://127.0.0.1:${httpServer.address().port}/webhooks/moniepoint`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "monnify-signature": successSignature,
-        },
-        body: successBody,
-      });
-      const duplicateData = await duplicateResponse.json();
-      assert.equal(duplicateResponse.status, 200);
-      assert.equal(duplicateData.status, "duplicate_ignored");
-      passed += 1;
-      console.log("PASS: signed transfer/POS webhook creates one ticket and ignores duplicate");
+        const duplicateResponse = await fetch(`http://127.0.0.1:${httpServer.address().port}/webhooks/moniepoint`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "monnify-signature": successSignature,
+          },
+          body: successBody,
+        });
+        const duplicateData = await duplicateResponse.json();
+        assert.equal(duplicateResponse.status, 200);
+        assert.equal(duplicateData.status, "duplicate_ignored");
+        passed += 1;
+        console.log("PASS: signed transfer/POS webhook creates one ticket and ignores duplicate");
+      } finally {
+        console.warn = originalWarn;
+      }
+    } catch (error) {
+      failures += 1;
+      console.error(`FAIL: Express route check (${error.message})`);
     } finally {
-      console.warn = originalWarn;
+      if (httpServer) {
+        await new Promise((resolve, reject) => {
+          httpServer.close((error) => (error ? reject(error) : resolve()));
+        });
+      }
     }
-  } catch (error) {
-    failures += 1;
-    console.error(`FAIL: Express route check (${error.message})`);
-  } finally {
-    if (httpServer) {
-      await new Promise((resolve, reject) => {
-        httpServer.close((error) => (error ? reject(error) : resolve()));
-      });
-    }
+  } else {
+    console.log("SKIP: route checks write to the database and only run when DATABASE_URL is local.");
   }
 
   if (!DATABASE_URL) {
@@ -181,21 +196,6 @@ async function run() {
     const pool = new Pool({ connectionString: DATABASE_URL, connectionTimeoutMillis: 5000 });
     try {
       await pool.query("SELECT 1");
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN");
-        await client.query("DROP TRIGGER IF EXISTS trg_payment_tickets_no_update ON payment_tickets");
-        await client.query("DROP TRIGGER IF EXISTS trg_payment_tickets_no_delete ON payment_tickets");
-        await client.query("DELETE FROM payment_tickets WHERE payment_reference LIKE $1", ["TEST-REF-%"]);
-        await client.query("CREATE TRIGGER trg_payment_tickets_no_update BEFORE UPDATE ON payment_tickets FOR EACH ROW EXECUTE FUNCTION prevent_ticket_mutation()");
-        await client.query("CREATE TRIGGER trg_payment_tickets_no_delete BEFORE DELETE ON payment_tickets FOR EACH ROW EXECUTE FUNCTION prevent_ticket_mutation()");
-        await client.query("COMMIT");
-      } catch (error) {
-        await client.query("ROLLBACK");
-        throw error;
-      } finally {
-        client.release();
-      }
       const { rows } = await pool.query(
         `SELECT to_regclass($1) IS NOT NULL AS table_exists,
           EXISTS (SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = $2 AND t.relname = $3 AND c.contype = $4 AND pg_get_constraintdef(c.oid) = $5) AS unique_payment_reference,
@@ -224,7 +224,7 @@ async function run() {
     }
   }
 
-  console.log(`\nSummary: ${passed} passed, ${failures} failed. Any TEST-REF webhook ticket was removed by the cleanup step.`);
+  console.log(`\nSummary: ${passed} passed, ${failures} failed.`);
   if (failures > 0) process.exitCode = 1;
 }
 

@@ -4,11 +4,16 @@ const { Pool } = require("pg");
 const path = require("path");
 require("dotenv").config();
 const { dispatchReceiptsForTicket } = require("./receipt-dispatch");
+const { createAuth } = require("./auth");
+const teaching = require("./teaching");
+const { registerSchoolRoutes } = require("./schools");
+const { registerLedgerRoutes } = require("./ledger");
+const { sslFor } = require("./db-ssl");
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATABASE_URL = process.env.DATABASE_URL;
 const WEBHOOK_SECRET = process.env.MONIEPOINT_WEBHOOK_SECRET || "";
-const ADMIN_API_KEY = process.env.ADMIN_API_KEY || "";
+const ADMIN_API_KEY = (process.env.ADMIN_API_KEY || "").trim();
 const TENANT_BASE_DOMAIN = (process.env.TENANT_BASE_DOMAIN || "").trim().toLowerCase().replace(/^\.+|\.+$/g, "");
 const LOCAL_DEFAULT_SCHOOL_ID = /^[1-9]\d*$/.test(process.env.LOCAL_DEFAULT_SCHOOL_ID || "")
   ? process.env.LOCAL_DEFAULT_SCHOOL_ID
@@ -20,14 +25,9 @@ if (!DATABASE_URL) {
   process.exit(1);
 }
 
-const isHostedPostgres =
-  DATABASE_URL.includes("render.com") ||
-  DATABASE_URL.includes("sslmode=require") ||
-  process.env.NODE_ENV === "production";
-
 const pool = new Pool({
   connectionString: DATABASE_URL,
-  ssl: isHostedPostgres ? { rejectUnauthorized: false } : false,
+  ssl: sslFor(DATABASE_URL),
 });
 
 const app = express();
@@ -78,15 +78,15 @@ function timingSafeEqualText(provided, expected) {
   return crypto.timingSafeEqual(providedBytes, expectedBytes);
 }
 
-function computeSignature(rawBody, algorithm, timestampStr = "") {
+function computeSignature(secret, rawBody, algorithm, timestampStr = "") {
   const signedInput = timestampStr
     ? Buffer.concat([Buffer.from(`${timestampStr}.`, "utf8"), rawBody])
     : rawBody;
-  return crypto.createHmac(algorithm, WEBHOOK_SECRET).update(signedInput).digest("hex");
+  return crypto.createHmac(algorithm, secret).update(signedInput).digest("hex");
 }
 
-function verifyMoniepointRequest(req, rawBody) {
-  if (!WEBHOOK_SECRET || WEBHOOK_SECRET === "replace_with_your_moniepoint_webhook_secret") {
+function verifyMoniepointRequest(req, rawBody, secret = WEBHOOK_SECRET) {
+  if (!secret || secret === "replace_with_your_moniepoint_webhook_secret") {
     return { ok: false, header: "monnify-signature", format: "hmac-sha512-raw-body", reason: "secret-not-configured" };
   }
 
@@ -107,7 +107,7 @@ function verifyMoniepointRequest(req, rawBody) {
     // No age check here: Moniepoint retries failed deliveries with backoff and the timestamp is the
     // creation time, so a strict window would reject legitimate retries. Idempotency covers replays.
     const signedInput = Buffer.concat([Buffer.from(`${webhookId}__${webhookTimestamp}__`, "utf8"), rawBody]);
-    const expected = crypto.createHmac("sha256", WEBHOOK_SECRET).update(signedInput).digest("base64");
+    const expected = crypto.createHmac("sha256", secret).update(signedInput).digest("base64");
     return timingSafeEqualText(moniepointSignature.trim(), expected)
       ? { ok: true, header: "moniepoint-webhook-signature", format, webhookId }
       : { ok: false, header: "moniepoint-webhook-signature", format, reason: "signature-mismatch" };
@@ -116,7 +116,7 @@ function verifyMoniepointRequest(req, rawBody) {
   const monnifySignature = req.header("monnify-signature") || "";
   if (monnifySignature) {
     const format = "hmac-sha512-raw-body";
-    const expected = computeSignature(rawBody, "sha512");
+    const expected = computeSignature(secret, rawBody, "sha512");
     return timingSafeEqualHex(monnifySignature, expected)
       ? { ok: true, header: "monnify-signature", format }
       : { ok: false, header: "monnify-signature", format, reason: "signature-mismatch" };
@@ -156,8 +156,8 @@ function verifyMoniepointRequest(req, rawBody) {
     return { ok: false, header: signatureHeaderName, format: "timestamped-hmac-sha256", reason: "timestamp-stale" };
   }
 
-  const expectedWithTs = computeSignature(rawBody, "sha256", String(tsHeader).trim());
-  const expectedRawOnly = computeSignature(rawBody, "sha256");
+  const expectedWithTs = computeSignature(secret, rawBody, "sha256", String(tsHeader).trim());
+  const expectedRawOnly = computeSignature(secret, rawBody, "sha256");
 
   if (timingSafeEqualHex(signature, expectedWithTs)) {
     return { ok: true, header: signatureHeaderName, format: "timestamped-hmac-sha256" };
@@ -212,11 +212,11 @@ function isPosSuccess(eventData) {
 // DIAGNOSTIC ONLY - never used to authorise a request. When a signature is rejected, this tries the
 // common signing schemes with our secret and reports which (if any) matches, so a wrong scheme can be
 // told apart from a wrong secret. It returns labels only, never the secret or the signature.
-function diagnoseSignature(req, rawBody) {
+function diagnoseSignature(req, rawBody, secret = WEBHOOK_SECRET) {
   const names = ["moniepoint-webhook-signature", "monnify-signature", "x-moniepoint-signature", "x-signature", "signature"];
   const headerName = names.find((n) => req.header(n));
   if (!headerName) return "no-signature-header-sent";
-  if (!WEBHOOK_SECRET || !Buffer.isBuffer(rawBody)) return "secret-or-body-unavailable";
+  if (!secret || !Buffer.isBuffer(rawBody)) return "secret-or-body-unavailable";
 
   const provided = req.header(headerName).trim().replace(/^sha(?:256|512)=/i, "");
   const id = req.header("moniepoint-webhook-id") || "";
@@ -236,13 +236,13 @@ function diagnoseSignature(req, rawBody) {
   for (const algo of ["sha256", "sha512"]) {
     for (const enc of ["hex", "base64"]) {
       for (const [label, input] of Object.entries(inputs)) {
-        const digest = crypto.createHmac(algo, WEBHOOK_SECRET).update(input).digest(enc);
+        const digest = crypto.createHmac(algo, secret).update(input).digest(enc);
         const same = enc === "hex" ? digest === provided.toLowerCase() : digest === provided;
         if (same) return `header=${headerName}; matches ${algo}-${enc} over ${label}`;
       }
     }
   }
-  return `header=${headerName}; no known scheme matched (the secret in .env is probably not the one that signed this request)`;
+  return `header=${headerName}; no known scheme matched (the secret set for this school is probably not the one that signed this request)`;
 }
 
 // Records every request that reaches the webhook URL BEFORE any decision is made, so a delivery can
@@ -365,6 +365,12 @@ function isLocalHost(host) {
   return new Set(["localhost", "127.0.0.1", "[::1]"]).has(normalizeHost(host));
 }
 
+// Render sets RENDER_EXTERNAL_HOSTNAME; DEFAULT_SCHOOL_HOSTS adds any other address of the first school.
+function defaultSchoolHosts() {
+  return new Set(`${process.env.DEFAULT_SCHOOL_HOSTS || ""},${process.env.RENDER_EXTERNAL_HOSTNAME || ""}`
+    .split(",").map(normalizeHost).filter(Boolean));
+}
+
 function parseSchoolSlug(host) {
   const hostname = normalizeHost(host);
   if (!hostname) return null;
@@ -376,6 +382,7 @@ function parseSchoolSlug(host) {
   const renderHostname = normalizeHost(process.env.RENDER_EXTERNAL_HOSTNAME);
   if (renderHostname && hostname === renderHostname) return "default";
   if (process.env.NODE_ENV !== "production" && isLocalHost(hostname)) return "default";
+  if (defaultSchoolHosts().has(hostname)) return "default";
   return null;
 }
 
@@ -386,7 +393,11 @@ function tenantIdSql(req) {
 }
 
 async function resolveSchoolTenant(req, res, next) {
-  const slug = parseSchoolSlug(req.headers.host);
+  // A school's sign-in page at /school/<slug> sends its slug. Every credential is still checked against that school.
+  const sent = req.headers["x-school-slug"];
+  const slug = sent !== undefined
+    ? (/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(String(sent)) ? String(sent) : null)
+    : parseSchoolSlug(req.headers.host);
   if (!slug) return res.status(404).json({ error: "School tenant not found" });
   req.schoolSlug = slug;
 
@@ -409,13 +420,14 @@ async function resolveSchoolTenant(req, res, next) {
 
   try {
     const { rows } = await pool.query(
-      "SELECT id, slug, name, admin_api_key_hash FROM schools WHERE slug = $1 AND status = 'active'",
+      "SELECT id, slug, name, admin_api_key_hash, webhook_secret FROM schools WHERE slug = $1 AND status = 'active'",
       [slug]
     );
     if (!rows.length) return res.status(404).json({ error: "School tenant not found" });
     req.schoolId = rows[0].id;
     req.schoolName = rows[0].name;
     req.schoolAdminApiKeyHash = rows[0].admin_api_key_hash;
+    req.schoolWebhookSecret = rows[0].webhook_secret || "";
     return next();
   } catch (err) {
     console.error("School tenant resolution failed", { code: err.code || "unknown" });
@@ -573,8 +585,10 @@ app.post(
       }
 
       const rawBody = req.body;
-      const check = verifyMoniepointRequest(req, rawBody);
-      const diagnosis = check.ok ? null : diagnoseSignature(req, rawBody);
+      // A school uses its own secret. Only the default school falls back to the server-wide one.
+      const secret = req.schoolWebhookSecret || (req.schoolSlug === "default" ? WEBHOOK_SECRET : "");
+      const check = verifyMoniepointRequest(req, rawBody, secret);
+      const diagnosis = check.ok ? null : diagnoseSignature(req, rawBody, secret);
       await captureInbound(req, rawBody, check, diagnosis);
       if (!check.ok) {
         console.warn("Webhook authentication rejected", {
@@ -726,8 +740,41 @@ app.post(
 // JSON middleware for any non-webhook routes
 app.use(express.json());
 
-// Resolve each host tenant before checking its school-specific admin key.
-app.use("/api/dashboard", resolveSchoolTenant, requireAdminKey);
+const auth = createAuth({ pool, requireAdminKey, requirePlatformAdminKey });
+
+// Sign-in routes sit before the dashboard guard.
+app.post("/api/auth/login", resolveSchoolTenant, auth.login);
+app.post("/api/auth/logout", auth.logout);
+// One box for owners and developers. The platform key opens the developer area; a school's key opens that school.
+app.post("/api/auth/key-login", (req, res, next) => {
+  const key = typeof req.body?.key === "string" ? req.body.key.trim() : "";
+  if (!key || key.length > 300) return res.status(400).json({ error: "Enter your key" });
+  if (!auth.allowKeyAttempt(req)) return res.status(429).json({ error: "Too many attempts. Try again in 15 minutes." });
+  if (ADMIN_API_KEY && timingSafeEqualText(key, ADMIN_API_KEY)) return auth.platformLogin(req, res);
+  req.headers["x-admin-key"] = key;
+  return next();
+}, resolveSchoolTenant, requireAdminKey, auth.schoolKeyLogin);
+app.get("/api/auth/me", resolveSchoolTenant, (req, res, next) => {
+  if (!req.header("x-session-token")) {
+    return requireAdminKey(req, res, () => res.json({ actor: { role: "owner", staffId: null, name: "Admin key" }, school: req.schoolName }));
+  }
+  req.originalUrl = "/api/dashboard/school";
+  return auth.requireAuth(req, res, () => res.json({ actor: req.actor, school: req.schoolName }));
+});
+
+// Each school's own sign-in page, e.g. /school/riverside. Unknown schools show the page, which then says so on sign-in.
+app.get("/school/:slug", (req, res) => {
+  if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(req.params.slug)) return res.status(404).send("Not found");
+  return res.sendFile(path.join(FRONTEND_DIR, "login.html"));
+});
+
+registerSchoolRoutes(app, { pool, requirePlatformAdminKey: auth.requirePlatform });
+app.get("/platform/me", auth.requirePlatform, (req, res) => res.json({ actor: req.actor }));
+
+// Resolve each host tenant, then check the admin key or staff session and role.
+app.use("/api/dashboard", resolveSchoolTenant, auth.requireAuth);
+app.post("/api/dashboard/staff/:id/password", auth.setPassword);
+registerLedgerRoutes(app, { pool });
 
 const STAFF_ROLES = new Set(["owner", "admin", "bursar", "storekeeper", "teacher"]);
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -771,14 +818,53 @@ function handleProfileWriteError(res, error, action) {
 
 app.get("/api/dashboard/classes", async (req, res) => {
   try {
+    const scope = await teacherScope(req);
+    const only = scope ? ` AND id IN (${[...scope.classIds].filter((i) => /^\d+$/.test(i)).join(",") || "0"})` : "";
     const { rows } = await pool.query(
       `SELECT id, name, level, section, created_at
-       FROM classes WHERE school_id = ${tenantIdSql(req)}
+       FROM classes WHERE school_id = ${tenantIdSql(req)}${only}
        ORDER BY level, name, section NULLS FIRST, id`
     );
     return res.json({ classes: rows });
   } catch (err) {
     return handleProfileWriteError(res, err, "Failed to load classes");
+  }
+});
+
+const { cleanSignInPage, publicSignInPage } = require("./signin-page");
+
+// Public: the sign-in page of the school whose address was used. Display settings only.
+app.get("/api/school-page", resolveSchoolTenant, async (req, res) => {
+  try {
+    const { rows } = await pool.query("SELECT name, sign_in_page FROM schools WHERE id = $1", [req.schoolId]);
+    return res.json(publicSignInPage(rows[0]?.name || req.schoolName || "EDUBASE", rows[0]?.sign_in_page));
+  } catch (err) {
+    console.error("Sign-in page failed", { code: err.code || "unknown" });
+    return res.status(500).json({ error: "Unable to load the sign-in page" });
+  }
+});
+
+app.get("/api/dashboard/sign-in-page", async (req, res) => {
+  try {
+    const { rows } = await pool.query(`SELECT sign_in_page FROM schools WHERE id = $1`, [tenantIdSql(req)]);
+    return res.json({ settings: publicSignInPage("", rows[0]?.sign_in_page) });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load the sign-in page");
+  }
+});
+
+app.post("/api/dashboard/sign-in-page", async (req, res) => {
+  const cleaned = cleanSignInPage(req.body);
+  if (cleaned.error) return res.status(400).json({ error: cleaned.error });
+  try {
+    const { rows } = await pool.query(
+      `UPDATE schools SET sign_in_page = $1::jsonb, updated_at = NOW() WHERE id = $2 RETURNING sign_in_page`,
+      [JSON.stringify(cleaned.value), tenantIdSql(req)]
+    );
+    if (!rows.length) return res.status(404).json({ error: "School not found" });
+    return res.json({ settings: publicSignInPage("", rows[0].sign_in_page) });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to save the sign-in page");
   }
 });
 
@@ -820,13 +906,18 @@ app.post("/api/dashboard/classes", async (req, res) => {
 
 app.get("/api/dashboard/students", async (req, res) => {
   try {
+    const scope = await teacherScope(req);
+    const only = scope ? ` AND s.current_class_id IN (${[...scope.classIds].filter((i) => /^\d+$/.test(i)).join(",") || "0"})` : "";
     const { rows } = await pool.query(
       `SELECT s.*, c.name AS current_class_name, c.level AS current_class_level, c.section AS current_class_section
        FROM students s
        LEFT JOIN classes c ON c.id = s.current_class_id AND c.school_id = s.school_id
-       WHERE s.school_id = ${tenantIdSql(req)}
+       WHERE s.school_id = ${tenantIdSql(req)}${only}
        ORDER BY s.last_name, s.first_name, s.admission_number`
     );
+    if (scope) {
+      for (const row of rows) for (const key of Object.keys(row)) if (key.startsWith("guardian_")) delete row[key];
+    }
     return res.json({ students: rows });
   } catch (err) {
     return handleProfileWriteError(res, err, "Failed to load students");
@@ -976,11 +1067,14 @@ app.get("/api/dashboard/students/:id", async (req, res) => {
 app.get("/api/dashboard/staff", async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at
+      `SELECT id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at,
+              (password_hash IS NOT NULL) AS has_login
        FROM staff WHERE school_id = ${tenantIdSql(req)}
        ORDER BY last_name, first_name, staff_code`
     );
-    return res.json({ staff: rows });
+    // Only owners and admins see everyone's contact details.
+    const seesAll = ["owner", "admin"].includes(req.actor.role);
+    return res.json({ staff: seesAll ? rows : rows.filter((row) => String(row.id) === String(req.actor.staffId)) });
   } catch (err) {
     return handleProfileWriteError(res, err, "Failed to load staff");
   }
@@ -1006,7 +1100,15 @@ app.post("/api/dashboard/staff", async (req, res) => {
     return res.status(400).json({ error: "Staff code, first name, last name, and a valid role are required; check optional fields" });
   }
 
+  if (req.actor.role !== "owner" && role === "owner") {
+    return res.status(403).json({ error: "Only an owner can add an owner", code: "role_forbidden" });
+  }
+
   try {
+    // TCH01 and tch01 are the same code.
+    const sameCode = await pool.query(
+      "SELECT 1 FROM staff WHERE school_id = $1 AND lower(staff_code) = lower($2)", [req.schoolId, staffCode]);
+    if (sameCode.rows.length) return res.status(409).json({ error: "That staff code is already used in this school" });
     const { rows } = await pool.query(
       `INSERT INTO staff (staff_code, first_name, last_name, role, email, phone, status, school_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, ${tenantIdSql(req)})
@@ -1050,11 +1152,17 @@ app.patch("/api/dashboard/staff", async (req, res) => {
   }
   if (!updates.length) return res.status(400).json({ error: "At least one staff field must be provided" });
   values.push(id.value);
+  // An admin may not promote anyone to owner, or change an owner.
+  let ownerGuard = "";
+  if (req.actor.role !== "owner") {
+    if (body.role === "owner") return res.status(403).json({ error: "Only an owner can make an owner", code: "role_forbidden" });
+    ownerGuard = " AND role <> 'owner'";
+  }
 
   try {
     const { rows } = await pool.query(
       `UPDATE staff SET ${updates.join(", ")}, updated_at = NOW()
-       WHERE id = $${values.length} AND school_id = ${tenantIdSql(req)}
+       WHERE id = $${values.length} AND school_id = ${tenantIdSql(req)}${ownerGuard}
        RETURNING id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at`,
       values
     );
@@ -1066,6 +1174,25 @@ app.patch("/api/dashboard/staff", async (req, res) => {
 });
 
 const ASSESSMENT_TYPES = new Set(["ca", "test", "exam"]);
+
+async function teacherScope(req) {
+  return teaching.scopeFor(pool, req);
+}
+
+// SQL fragment limiting rows to what a teacher handles; "" for everyone else.
+function teacherAssessmentFilter(scope, classCol, subjectCol) {
+  if (!scope) return "";
+  const forms = [...scope.formClasses].filter((id) => /^\d+$/.test(id));
+  const pairs = [...scope.pairs].map((p) => p.split(":")).filter(([c, sId]) => /^\d+$/.test(c) && /^\d+$/.test(sId));
+  const parts = [];
+  if (forms.length) parts.push(`${classCol} IN (${forms.join(",")})`);
+  for (const [c, sId] of pairs) parts.push(`(${classCol} = ${c} AND ${subjectCol} = ${sId})`);
+  return ` AND (${parts.length ? parts.join(" OR ") : "FALSE"})`;
+}
+
+function notAssigned(res) {
+  return res.status(403).json({ error: "You are not assigned to that class or subject", code: "not_assigned" });
+}
 
 function handleAcademicError(res, error, action) {
   if (error.code === "23505") return res.status(409).json({ error: "Duplicate academic record" });
@@ -1157,8 +1284,170 @@ app.post("/api/dashboard/sessions", async (req, res) => {
   }
 });
 
+app.get("/api/dashboard/my-assignments", async (req, res) => {
+  try {
+    if (req.actor.role !== "teacher") return res.json({ unrestricted: true, assignments: [] });
+    const assignments = await teaching.loadAssignments(pool, req.schoolId, req.actor.staffId);
+    return res.json({ unrestricted: false, assignments, traits: teaching.TRAITS });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load assignments");
+  }
+});
+
+app.get("/api/dashboard/teaching-assignments", async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT ta.id, ta.staff_id, ta.class_id, c.name AS class_name, ta.subject_id, sub.name AS subject_name
+       FROM teaching_assignments ta
+       JOIN classes c ON c.id = ta.class_id AND c.school_id = ta.school_id
+       LEFT JOIN subjects sub ON sub.id = ta.subject_id AND sub.school_id = ta.school_id
+       WHERE ta.school_id = ${tenantIdSql(req)}
+       ORDER BY ta.staff_id, c.level, c.name, sub.name NULLS FIRST`
+    );
+    return res.json({ assignments: rows });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load teaching assignments");
+  }
+});
+
+app.post("/api/dashboard/teaching-assignments", async (req, res) => {
+  const body = req.body;
+  if (!isObjectBody(body) || hasUnexpectedFields(body, new Set(["staff_id", "class_id", "subject_id"]))) {
+    return res.status(400).json({ error: "Invalid assignment fields" });
+  }
+  const staffId = requiredAcademicId(body.staff_id);
+  const classId = requiredAcademicId(body.class_id);
+  const hasSubject = body.subject_id !== undefined && body.subject_id !== null && body.subject_id !== "";
+  const subjectId = hasSubject ? requiredAcademicId(body.subject_id) : null;
+  if (!staffId || !classId || (hasSubject && !subjectId)) {
+    return res.status(400).json({ error: "Teacher and class are required; subject must be a valid id" });
+  }
+  try {
+    const school = tenantIdSql(req);
+    const { rows } = await pool.query(
+      `INSERT INTO teaching_assignments (school_id, staff_id, class_id, subject_id)
+       SELECT ${school}, $1, $2, $3
+       WHERE EXISTS (SELECT 1 FROM staff WHERE id = $1 AND school_id = ${school} AND role = 'teacher')
+         AND EXISTS (SELECT 1 FROM classes WHERE id = $2 AND school_id = ${school})
+         AND ($3::bigint IS NULL OR EXISTS (SELECT 1 FROM subjects WHERE id = $3 AND school_id = ${school}))
+       RETURNING id, staff_id, class_id, subject_id`,
+      [staffId, classId, subjectId]
+    );
+    if (!rows.length) return res.status(404).json({ error: "Teacher, class or subject not found (only staff with the teacher role can be assigned)" });
+    return res.status(201).json({ assignment: rows[0] });
+  } catch (err) {
+    if (err.code === "23505") return res.status(409).json({ error: "That assignment already exists" });
+    return handleAcademicError(res, err, "Failed to save assignment");
+  }
+});
+
+app.delete("/api/dashboard/teaching-assignments/:id", async (req, res) => {
+  const id = requiredAcademicId(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid assignment id" });
+  try {
+    const { rowCount } = await pool.query(
+      `DELETE FROM teaching_assignments WHERE id = $1 AND school_id = ${tenantIdSql(req)}`, [id]
+    );
+    if (!rowCount) return res.status(404).json({ error: "Assignment not found" });
+    return res.json({ ok: true });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to remove assignment");
+  }
+});
+
+async function skillsStudent(req, res, studentId) {
+  const { rows } = await pool.query(
+    `SELECT id, first_name, last_name, current_class_id FROM students WHERE id = $1 AND school_id = ${tenantIdSql(req)}`,
+    [studentId]
+  );
+  if (!rows.length) { res.status(404).json({ error: "Student not found" }); return null; }
+  const scope = await teacherScope(req);
+  if (scope && !scope.isFormTeacher(rows[0].current_class_id)) { notAssigned(res); return null; }
+  return rows[0];
+}
+
+app.get("/api/dashboard/skills", async (req, res) => {
+  const studentId = requiredAcademicId(req.query.student_id);
+  const sessionId = requiredAcademicId(req.query.session_id);
+  if (!studentId || !sessionId) return res.status(400).json({ error: "student_id and session_id are required" });
+  try {
+    if (!(await skillsStudent(req, res, studentId))) return;
+    const school = tenantIdSql(req);
+    const [ratings, note] = await Promise.all([
+      pool.query(
+        `SELECT domain, trait, rating FROM student_skill_records
+         WHERE school_id = ${school} AND student_id = $1 AND session_id = $2`, [studentId, sessionId]),
+      pool.query(
+        `SELECT strengths FROM student_term_notes
+         WHERE school_id = ${school} AND student_id = $1 AND session_id = $2`, [studentId, sessionId]),
+    ]);
+    return res.json({ ratings: ratings.rows, strengths: note.rows[0]?.strengths || "", traits: teaching.TRAITS });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load skills records");
+  }
+});
+
+app.post("/api/dashboard/skills", async (req, res) => {
+  const body = req.body;
+  if (!isObjectBody(body) || hasUnexpectedFields(body, new Set(["student_id", "session_id", "ratings", "strengths"]))) {
+    return res.status(400).json({ error: "Invalid skills fields" });
+  }
+  const studentId = requiredAcademicId(body.student_id);
+  const sessionId = requiredAcademicId(body.session_id);
+  if (!studentId || !sessionId) return res.status(400).json({ error: "student_id and session_id are required" });
+  const strengths = body.strengths === undefined ? null : String(body.strengths).trim().slice(0, 1000);
+  const entries = [];
+  if (body.ratings !== undefined) {
+    if (!isObjectBody(body.ratings)) return res.status(400).json({ error: "ratings must be an object" });
+    for (const [domain, traits] of Object.entries(body.ratings)) {
+      if (!teaching.TRAITS[domain] || !isObjectBody(traits)) return res.status(400).json({ error: "Unknown skills area" });
+      for (const [trait, rating] of Object.entries(traits)) {
+        const value = Number(rating);
+        if (!teaching.TRAITS[domain].includes(trait)) return res.status(400).json({ error: `Unknown trait: ${trait}` });
+        if (!Number.isInteger(value) || value < 1 || value > 5) return res.status(400).json({ error: "Ratings must be whole numbers from 1 to 5" });
+        entries.push([domain, trait, value]);
+      }
+    }
+  }
+  const client = await pool.connect();
+  try {
+    if (!(await skillsStudent(req, res, studentId))) return;
+    const school = tenantIdSql(req);
+    const sessionCheck = await client.query(
+      `SELECT 1 FROM academic_sessions WHERE id = $1 AND school_id = ${school}`, [sessionId]);
+    if (!sessionCheck.rows.length) return res.status(404).json({ error: "Academic session not found" });
+    await client.query("BEGIN");
+    for (const [domain, trait, rating] of entries) {
+      await client.query(
+        `INSERT INTO student_skill_records (school_id, student_id, session_id, domain, trait, rating, recorded_by_staff_id)
+         VALUES (${school}, $1, $2, $3, $4, $5, $6)
+         ON CONFLICT (school_id, student_id, session_id, domain, trait)
+         DO UPDATE SET rating = EXCLUDED.rating, recorded_by_staff_id = EXCLUDED.recorded_by_staff_id, updated_at = NOW()`,
+        [studentId, sessionId, domain, trait, rating, req.actor.staffId]
+      );
+    }
+    if (strengths !== null) {
+      await client.query(
+        `INSERT INTO student_term_notes (school_id, student_id, session_id, strengths, recorded_by_staff_id)
+         VALUES (${school}, $1, $2, $3, $4)
+         ON CONFLICT (school_id, student_id, session_id)
+         DO UPDATE SET strengths = EXCLUDED.strengths, recorded_by_staff_id = EXCLUDED.recorded_by_staff_id, updated_at = NOW()`,
+        [studentId, sessionId, strengths, req.actor.staffId]
+      );
+    }
+    await client.query("COMMIT");
+    return res.json({ ok: true, saved: entries.length });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    return handleAcademicError(res, err, "Failed to save skills records");
+  } finally {
+    client.release();
+  }
+});
+
 app.get("/api/dashboard/assessments", async (req, res) => {
   try {
+    const scope = await teacherScope(req);
     const { rows } = await pool.query(
       `SELECT a.id, a.class_id, c.name AS class_name, a.subject_id, sub.name AS subject_name,
               a.session_id, ses.session_name, ses.term, a.created_by_staff_id,
@@ -1167,7 +1456,7 @@ app.get("/api/dashboard/assessments", async (req, res) => {
        JOIN classes c ON c.id = a.class_id AND c.school_id = a.school_id
        JOIN subjects sub ON sub.id = a.subject_id AND sub.school_id = a.school_id
        JOIN academic_sessions ses ON ses.id = a.session_id AND ses.school_id = a.school_id
-       WHERE a.school_id = ${tenantIdSql(req)}
+       WHERE a.school_id = ${tenantIdSql(req)}${teacherAssessmentFilter(scope, "a.class_id", "a.subject_id")}
        ORDER BY a.created_at DESC, a.id DESC`
     );
     return res.json({ assessments: rows });
@@ -1197,6 +1486,8 @@ app.post("/api/dashboard/assessments", async (req, res) => {
   }
 
   try {
+    const scope = await teacherScope(req);
+    if (scope && !scope.canTeach(classId, subjectId)) return notAssigned(res);
     const { rows } = await pool.query(
       `INSERT INTO assessments
         (class_id, subject_id, session_id, created_by_staff_id, title, type, max_score, school_id)
@@ -1226,8 +1517,9 @@ app.get("/api/dashboard/scores", async (req, res) => {
     conditions.push(`${column} = $${values.length}`);
   }
   conditions.push(`ss.school_id = ${tenantIdSql(req)}`);
-  const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
   try {
+    const scope = await teacherScope(req);
+    const where = `WHERE ${conditions.join(" AND ")}${teacherAssessmentFilter(scope, "a.class_id", "a.subject_id")}`;
     const { rows } = await pool.query(
       `SELECT ss.*, st.admission_number, st.first_name, st.last_name,
               a.title AS assessment_title, a.type AS assessment_type, a.max_score
@@ -1264,13 +1556,15 @@ app.post("/api/dashboard/scores", async (req, res) => {
 
   try {
     const [assessmentResult, studentResult] = await Promise.all([
-      pool.query(`SELECT id, class_id, max_score FROM assessments WHERE id = $1 AND school_id = ${tenantIdSql(req)}`, [assessmentId]),
+      pool.query(`SELECT id, class_id, subject_id, max_score FROM assessments WHERE id = $1 AND school_id = ${tenantIdSql(req)}`, [assessmentId]),
       pool.query(`SELECT id, current_class_id FROM students WHERE id = $1 AND school_id = ${tenantIdSql(req)}`, [studentId]),
     ]);
     if (!assessmentResult.rows.length) return res.status(404).json({ error: "Assessment not found" });
     if (!studentResult.rows.length) return res.status(404).json({ error: "Student not found" });
     const assessment = assessmentResult.rows[0];
     const student = studentResult.rows[0];
+    const scope = await teacherScope(req);
+    if (scope && !scope.canTeach(assessment.class_id, assessment.subject_id)) return notAssigned(res);
     if (Number(student.current_class_id) !== Number(assessment.class_id)) {
       return res.status(400).json({ error: "Student is not assigned to the assessment class" });
     }
@@ -1313,6 +1607,8 @@ app.get("/api/dashboard/students/:id/results", async (req, res) => {
       [studentId]
     );
     if (!studentResult.rows.length) return res.status(404).json({ error: "Student not found" });
+    const scope = await teacherScope(req);
+    if (scope && !scope.isFormTeacher(studentResult.rows[0].current_class_id)) return notAssigned(res);
     const values = [studentId];
     const sessionCondition = sessionId ? " AND a.session_id = $2" : "";
     if (sessionId) values.push(sessionId);
@@ -1358,13 +1654,14 @@ app.get("/api/dashboard/students/:id/results", async (req, res) => {
 
 app.get("/api/dashboard/questions", async (req, res) => {
   try {
+    const scope = await teacherScope(req);
     const { rows } = await pool.query(
       `SELECT q.*, c.name AS class_name, sub.name AS subject_name, ses.session_name, ses.term
        FROM question_bank q
        JOIN classes c ON c.id = q.class_id AND c.school_id = q.school_id
        JOIN subjects sub ON sub.id = q.subject_id AND sub.school_id = q.school_id
        JOIN academic_sessions ses ON ses.id = q.session_id AND ses.school_id = q.school_id
-       WHERE q.school_id = ${tenantIdSql(req)}
+       WHERE q.school_id = ${tenantIdSql(req)}${teacherAssessmentFilter(scope, "q.class_id", "q.subject_id")}
        ORDER BY q.created_at DESC, q.id DESC`
     );
     return res.json({ questions: rows });
@@ -1399,6 +1696,8 @@ app.post("/api/dashboard/questions", async (req, res) => {
   }
 
   try {
+    const scope = await teacherScope(req);
+    if (scope && !scope.canTeach(classId, subjectId)) return notAssigned(res);
     const { rows } = await pool.query(
       `INSERT INTO question_bank
         (class_id, subject_id, session_id, assessment_type, question_text, options_json, correct_answer, created_by_staff_id, school_id)
@@ -1959,7 +2258,7 @@ async function requireTicket(req, res, next) {
 
 // Dashboard receipt mutations use the same admin credential as the read-only dashboard APIs.
 app.use("/api/tickets", resolveSchoolTenant);
-app.post("/api/tickets/:reference/details", requireAdminKey, async (req, res) => {
+app.post("/api/tickets/:reference/details", auth.requireAuth, async (req, res) => {
   try {
     await requireTicket(req, res, async (reference) => {
       const details = req.body || {};
@@ -1997,7 +2296,7 @@ app.post("/api/tickets/:reference/details", requireAdminKey, async (req, res) =>
   }
 });
 
-app.post("/api/tickets/:reference/issue", requireAdminKey, async (req, res) => {
+app.post("/api/tickets/:reference/issue", auth.requireAuth, async (req, res) => {
   try {
     await requireTicket(req, res, async (reference) => {
       await pool.query(
@@ -2065,8 +2364,23 @@ app.get("/admin/webhook-capture", requirePlatformAdminKey, async (req, res) => {
   }
 });
 
-// Serve the root frontend files (index.html, styles.css, script.js)
-app.use(express.static(path.join(__dirname, "..")));
+// Serve only the listed frontend files. Never serve the repository folder itself.
+const FRONTEND_DIR = path.join(__dirname, "..");
+for (const [route, file] of [
+  ["/", "login.html"],
+  ["/login", "login.html"],
+  ["/login.js", "login.js"],
+  ["/dashboard", "index.html"],
+  ["/index.html", "index.html"],
+  ["/script.js", "script.js"],
+  ["/styles.css", "styles.css"],
+  ["/platform", "platform.html"],
+  ["/platform.js", "platform.js"],
+  ["/platform/school", "school.html"],
+  ["/school.js", "school.js"],
+]) {
+  app.get(route, (req, res) => res.sendFile(path.join(FRONTEND_DIR, file)));
+}
 
 // Read-only ledger endpoint for the dashboard
 app.get("/api/dashboard/tickets", async (req, res) => {

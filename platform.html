@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EDUBASE — Schools</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="locked">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">EB</span><div><h1>EDUBASE</h1><p>Developer area: schools</p></div></div>
+    <div class="header-actions"><span class="badge">Developer</span><button id="signOutBtn" class="secondary" type="button">Sign out</button></div>
+  </header>
+  <main class="container">
+    <section class="panel">
+      <h2>Add a school</h2>
+      <p class="modal-sub">Only you can add schools. Choose the owner's password yourself; it is never shown back to you.</p>
+      <form id="schoolForm" class="profile-form">
+        <label>School name<input name="name" required /></label>
+        <label>Web address<input name="slug" required pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?" placeholder="e.g. greenfield" /></label>
+        <label>Owner first name<input name="owner_first_name" required /></label>
+        <label>Owner last name<input name="owner_last_name" required /></label>
+        <label>Owner email (optional)<input name="owner_email" type="email" /></label>
+        <label>Owner staff code (optional)<input name="owner_staff_code" placeholder="made for you if empty" /></label>
+        <label>Owner password (at least 8 characters)<input name="owner_password" type="password" minlength="8" required autocomplete="new-password" /></label>
+        <label>Confirm owner password<input name="owner_password_confirm" type="password" minlength="8" required autocomplete="new-password" /></label>
+        <label>Webhook secret (optional)<input name="webhook_secret" type="password" autocomplete="off" /></label>
+        <button type="submit">Add school</button>
+      </form>
+      <p id="platformMessage" class="profile-message" aria-live="polite"></p>
+    </section>
+
+    <section id="adminKeyPanel" class="panel hidden" aria-live="polite">
+      <h2>New admin key: copy it now</h2>
+      <p class="modal-sub">The key is shown only once. Give it to the school owner and keep it somewhere safe.</p>
+      <p id="adminKeyLine" class="results-summary mono"></p>
+      <button id="clearAdminKey" class="secondary" type="button">I have saved it, clear</button>
+    </section>
+
+    <section class="panel">
+      <h2>Schools</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Name</th><th>Address</th><th>Admin key</th><th>Webhook secret</th><th>Actions</th></tr></thead>
+        <tbody id="schoolsBody"><tr><td colspan="5" class="muted">Loading schools...</td></tr></tbody>
+      </table></div>
+    </section>
+  </main>
+  <script src="platform.js"></script>
+</body>
+</html>

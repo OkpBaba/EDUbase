@@ -2,61 +2,60 @@ const ISSUED_KEY = "edubase_issued_refs_v1";
 const DETAILS_KEY = "edubase_receipt_details_v1";
 let allTickets = [];
 let activeRef = null;
-// Keep the admin credential in page memory only; never persist it or place it in a URL.
-let adminKey = "";
-let adminKeyPrompt = null;
-let resolveAdminKeyPrompt = null;
+// The sign-in page has already checked who this is. Only a short-lived session token is kept, per tab.
+const SESSION_KEY = "edubase.session";
+let currentRole = "";
 let dashboardPollingTimer = null;
 
-function requestAdminKey(message) {
-  const modal = document.getElementById("adminAuthModal");
-  const input = document.getElementById("adminKeyInput");
-  if (message) document.getElementById("adminAuthMessage").textContent = message;
-  if (adminKeyPrompt) return adminKeyPrompt;
+function readSession() {
+  try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || "null"); } catch { return null; }
+}
+const session = readSession();
 
-  modal.classList.remove("hidden");
-  input.focus();
-  adminKeyPrompt = new Promise((resolve) => {
-    resolveAdminKeyPrompt = resolve;
-  });
-  return adminKeyPrompt;
+function goToSignIn() {
+  try { sessionStorage.removeItem(SESSION_KEY); } catch {}
+  window.location.replace("/");
+  return new Promise(() => {});
 }
 
-document.getElementById("adminAuthForm").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const input = document.getElementById("adminKeyInput");
-  const enteredKey = input.value.trim();
-  if (!enteredKey) {
-    document.getElementById("adminAuthMessage").textContent = "Enter an admin key to continue.";
-    return;
-  }
+// The server enforces permissions; this only hides what a role cannot use.
+const ROLE_TABS = {
+  bursar: ["paymentsView", "studentsView", "ledgerView", "reportsView"],
+  storekeeper: ["paymentsView", "ledgerView"],
+  teacher: ["academicsView"],
+};
 
-  adminKey = enteredKey;
-  input.value = "";
-  document.getElementById("adminAuthMessage").textContent = "";
-  document.getElementById("adminAuthModal").classList.add("hidden");
-  const resolve = resolveAdminKeyPrompt;
-  adminKeyPrompt = null;
-  resolveAdminKeyPrompt = null;
-  resolve(enteredKey);
-});
+function applyRole(actor) {
+  currentRole = actor.role;
+  document.body.dataset.role = actor.role;
+  document.getElementById("actorBadge").textContent = `${actor.name} · ${actor.role}`;
+  const allowed = ROLE_TABS[actor.role];
+  document.querySelectorAll(".dashboard-tab").forEach((tab) => {
+    tab.classList.toggle("hidden", Boolean(allowed) && !allowed.includes(tab.dataset.view));
+  });
+  document.querySelectorAll("[data-roles]").forEach((node) => {
+    node.classList.toggle("hidden", !node.dataset.roles.split(" ").includes(actor.role));
+  });
+  if (actor.role === "teacher") document.querySelector('[data-view="academicsView"]').click();
+}
 
-document.getElementById("adminKeyBtn").addEventListener("click", () => {
-  adminKey = "";
-  requestAdminKey("Enter the admin key for this page.");
+document.getElementById("signOutBtn").addEventListener("click", async () => {
+  if (session) await fetch("/api/auth/logout", { method: "POST", headers: { "x-session-token": session.token } }).catch(() => {});
+  goToSignIn();
 });
 
 async function adminFetch(url, options = {}) {
-  while (true) {
-    const key = adminKey || await requestAdminKey();
-    const headers = new Headers(options.headers || {});
-    headers.set("x-admin-key", key);
-    const response = await fetch(url, { ...options, headers });
-    if (response.status !== 401 && response.status !== 403) return response;
-
-    adminKey = "";
-    await requestAdminKey(`Admin key rejected (HTTP ${response.status}). Try again.`);
+  if (!session || !session.token) return goToSignIn();
+  const headers = new Headers(options.headers || {});
+  headers.set("x-session-token", session.token);
+  if (session.school) headers.set("x-school-slug", session.school);
+  const response = await fetch(url, { ...options, headers });
+  if (response.status === 401) return goToSignIn();
+  if (response.status === 403) {
+    const body = await response.clone().json().catch(() => ({}));
+    if (body.code !== "role_forbidden") return goToSignIn();
   }
+  return response;
 }
 
 function getIssuedRefs() {
@@ -81,10 +80,7 @@ async function markIssued(ref) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     await loadTickets();
   } catch (err) {
-    const refs = getIssuedRefs();
-    refs.add(ref);
-    localStorage.setItem(ISSUED_KEY, JSON.stringify([...refs]));
-    render();
+    document.getElementById("receiptActionMessage").textContent = `Could not mark ${ref} as issued: ${err.message}`;
   }
 }
 
@@ -99,9 +95,9 @@ function createItemRow(item = { name: "", qty: "1", amount: "" }) {
   const row = document.createElement("div");
   row.className = "item-row";
   row.innerHTML = `
-    <input type="text" class="item-name" placeholder="Item / fee (e.g. Tuition Term 1)" value="${item.name || ""}" required />
-    <input type="number" class="item-qty" min="1" placeholder="Qty" value="${item.qty || 1}" />
-    <input type="number" class="item-amount" min="0" step="0.01" placeholder="Amount (₦)" value="${item.amount || ""}" />
+    <input type="text" class="item-name" placeholder="Item / fee (e.g. Tuition Term 1)" value="${escapeHtml(item.name)}" required />
+    <input type="number" class="item-qty" min="1" placeholder="Qty" value="${escapeHtml(item.qty || 1)}" />
+    <input type="number" class="item-amount" min="0" step="0.01" placeholder="Amount (₦)" value="${escapeHtml(item.amount)}" />
     <button type="button" class="item-remove" title="Remove item">✕</button>
   `;
   row.querySelector(".item-remove").addEventListener("click", () => {
@@ -215,8 +211,8 @@ function printReceipt(ref, detailsOverride) {
           (it, idx) => `
       <tr>
         <td>${idx + 1}</td>
-        <td>${it.name}</td>
-        <td>${it.qty || "1"}</td>
+        <td>${escapeHtml(it.name)}</td>
+        <td>${escapeHtml(it.qty || "1")}</td>
         <td>${it.amount ? Number(it.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 }) : "—"}</td>
       </tr>`
         )
@@ -256,23 +252,23 @@ function render() {
       const ticketId = /^\d+$/.test(String(t.id)) ? String(t.id) : "";
       return `
       <tr>
-        <td><code>${t.payment_reference}</code></td>
-        <td>${t.payer_name || "—"}</td>
-        <td>${formatMoney(t.amount_paid, t.currency)}</td>
-        <td class="status-ok">${t.status || "PAID_UNISSUED"}</td>
+        <td><code>${escapeHtml(t.payment_reference)}</code></td>
+        <td>${escapeHtml(t.payer_name || "—")}</td>
+        <td>${escapeHtml(formatMoney(t.amount_paid, t.currency))}</td>
+        <td class="status-ok">${escapeHtml(t.status || "PAID_UNISSUED")}</td>
         <td class="${isIssued ? "status-ok" : "status-warn"}">
           ${isIssued ? "ISSUED" : "PENDING ISSUE"}
         </td>
-        <td><span class="receipt-status ${receiptSummary.className}" title="${receiptSummary.title}">${receiptSummary.label}</span></td>
+        <td><span class="receipt-status ${receiptSummary.className}" title="${escapeHtml(receiptSummary.title)}">${receiptSummary.label}</span></td>
         <td>${t.created_at ? new Date(t.created_at).toLocaleString() : "—"}</td>
         <td>
           <div class="action-group">
             ${
               isIssued
                 ? ""
-                : `<button class="secondary small" data-issue="${t.payment_reference}">Mark Issued</button>`
+                : `<button class="secondary small" data-issue="${escapeHtml(t.payment_reference)}">Mark Issued</button>`
             }
-            <button class="small" data-receipt="${t.payment_reference}">Receipt / Print</button>
+            <button class="small" data-receipt="${escapeHtml(t.payment_reference)}">Receipt / Print</button>
             <button class="secondary small" data-resend-receipt="${ticketId}" ${ticketId ? "" : "disabled"}>Resend receipt</button>
           </div>
         </td>
@@ -347,6 +343,7 @@ async function resendReceipt(ticketId, button) {
 }
 
 async function loadDeliveryStatus() {
+  if (currentRole === "teacher") return;
   try {
     const res = await adminFetch("/api/dashboard/deliveries");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -366,6 +363,7 @@ async function loadDeliveryStatus() {
 }
 
 async function loadTickets() {
+  if (currentRole === "teacher") return;
   try {
     const res = await adminFetch("/api/dashboard/tickets");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -514,14 +512,194 @@ async function loadStaff() {
           <td>${escapeHtml(person.role)}</td>
           <td>${escapeHtml(person.email || person.phone || "—")}</td>
           <td>${escapeHtml(person.status)}</td>
+          <td><button type="button" class="secondary small" data-password="${escapeHtml(person.id)}">${person.has_login ? "Reset password" : "Set password"}</button>
+            ${person.role === "teacher" ? `<button type="button" class="secondary small" data-assign="${escapeHtml(person.id)}" data-name="${escapeHtml(`${person.first_name} ${person.last_name}`)}">Assignments</button>` : ""}</td>
         </tr>`).join("")
-      : `<tr><td colspan="5" class="muted">No matching staff profiles.</td></tr>`;
+      : `<tr><td colspan="6" class="muted">No matching staff profiles.</td></tr>`;
+    tbody.querySelectorAll("button[data-password]").forEach((button) => {
+      button.addEventListener("click", () => setStaffPassword(button.dataset.password));
+    });
+    tbody.querySelectorAll("button[data-assign]").forEach((button) => {
+      button.addEventListener("click", () => openAssignments(button.dataset.assign, button.dataset.name));
+    });
     message.textContent = "";
   } catch (err) {
     message.textContent = `Could not load staff: ${err.message}`;
   }
 }
 
+async function setStaffPassword(id) {
+  const password = window.prompt("New password for this staff member (at least 8 characters):");
+  if (password === null) return;
+  const message = document.getElementById("staffMessage");
+  try {
+    await profileFetch(`/api/dashboard/staff/${encodeURIComponent(id)}/password`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    await loadStaff();
+    message.textContent = "Password saved. They sign in with their staff code.";
+  } catch (err) {
+    message.textContent = `Could not set password: ${err.message}`;
+  }
+}
+
+let assignStaffId = null;
+
+async function openAssignments(staffId, name) {
+  assignStaffId = staffId;
+  document.getElementById("assignmentTitle").textContent = `Teaching assignments — ${name}`;
+  document.getElementById("assignmentPanel").classList.remove("hidden");
+  const [classes, subjects] = await Promise.all([
+    profileFetch("/api/dashboard/classes"),
+    profileFetch("/api/dashboard/subjects"),
+  ]);
+  populateAcademicSelect("assignmentClass", classes.classes || [], classLabel, "Select class");
+  const subjectSelect = document.getElementById("assignmentSubject");
+  subjectSelect.replaceChildren(new Option("Class teacher (all subjects + skills records)", ""));
+  for (const subject of subjects.subjects || []) subjectSelect.add(new Option(`Teaches ${subject.name} only`, String(subject.id)));
+  await renderAssignments();
+  document.getElementById("assignmentPanel").scrollIntoView({ block: "nearest" });
+}
+
+async function renderAssignments() {
+  const body = document.getElementById("assignmentBody");
+  const data = await profileFetch("/api/dashboard/teaching-assignments");
+  const mine = (data.assignments || []).filter((a) => String(a.staff_id) === String(assignStaffId));
+  body.innerHTML = mine.length
+    ? mine.map((a) => `<tr><td>${escapeHtml(a.class_name)}</td>
+        <td>${a.subject_id ? escapeHtml(a.subject_name) : "Class teacher (all subjects + skills)"}</td>
+        <td><button type="button" class="secondary small" data-remove="${escapeHtml(a.id)}">Remove</button></td></tr>`).join("")
+    : `<tr><td colspan="3" class="muted">No assignments yet. This teacher cannot enter anything until you add one.</td></tr>`;
+  body.querySelectorAll("button[data-remove]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const message = document.getElementById("assignmentMessage");
+      try {
+        await profileFetch(`/api/dashboard/teaching-assignments/${encodeURIComponent(button.dataset.remove)}`, { method: "DELETE" });
+        message.textContent = "Assignment removed.";
+        await renderAssignments();
+      } catch (err) {
+        message.textContent = `Could not remove: ${err.message}`;
+      }
+    });
+  });
+}
+
+document.getElementById("assignmentClose").addEventListener("click", () => {
+  document.getElementById("assignmentPanel").classList.add("hidden");
+});
+document.getElementById("assignmentForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const message = document.getElementById("assignmentMessage");
+  const subject = document.getElementById("assignmentSubject").value;
+  try {
+    await profileFetch("/api/dashboard/teaching-assignments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        staff_id: Number(assignStaffId),
+        class_id: Number(document.getElementById("assignmentClass").value),
+        subject_id: subject ? Number(subject) : null,
+      }),
+    });
+    message.textContent = "Assignment added.";
+    await renderAssignments();
+  } catch (err) {
+    message.textContent = `Could not add: ${err.message}`;
+  }
+});
+
+async function loadLedger() {
+  const message = document.getElementById("storeMessage");
+  try {
+    const canRecord = ["owner", "admin", "bursar"].includes(currentRole);
+    const canIssue = ["owner", "admin", "storekeeper"].includes(currentRole);
+    const { entries } = await profileFetch("/api/dashboard/ledger");
+    if (canRecord) {
+      const [tickets, students] = await Promise.all([
+        profileFetch("/api/dashboard/tickets"),
+        profileFetch("/api/dashboard/students"),
+      ]);
+      populateAcademicSelect("ledgerPayment",
+        (tickets.tickets || []).map((t) => ({ ...t, id: t.payment_reference })),
+        (t) => `${t.payment_reference} — ${t.payer_name || "Unknown payer"} — ${formatMoney(t.amount_paid, t.currency)}`,
+        "Select payment");
+      populateAcademicSelect("ledgerStudent", students.students || [],
+        (x) => `${x.admission_number} — ${x.first_name} ${x.last_name}`, "Select student");
+    }
+    const tbody = document.getElementById("ledgerBody");
+    tbody.innerHTML = entries.length ? entries.map((e) => {
+      const owed = Math.round((Number(e.quantity) - Number(e.issued_quantity)) * 1000) / 1000;
+      const action = owed <= 0 ? '<span class="status-ok">COMPLETE</span>' : canIssue
+        ? `<div class="action-group"><input class="issue-qty" type="number" min="0.001" max="${owed}" step="0.001" value="${owed}" aria-label="Quantity to hand over" /><button type="button" class="small" data-entry="${escapeHtml(e.id)}">Issue</button></div>`
+        : '<span class="status-warn">OWED</span>';
+      return `<tr>
+        <td><code>${escapeHtml(e.payment_reference)}</code></td>
+        <td>${escapeHtml(e.first_name ? `${e.first_name} ${e.last_name}` : "—")}</td>
+        <td>${escapeHtml(e.item_name)}</td>
+        <td>${escapeHtml(Number(e.quantity))}</td>
+        <td>${escapeHtml(formatMoney(e.amount, e.currency))}</td>
+        <td>${escapeHtml(Number(e.issued_quantity))} of ${escapeHtml(Number(e.quantity))}</td>
+        <td>${action}</td>
+      </tr>`;
+    }).join("") : `<tr><td colspan="7" class="muted">No ledger lines yet.</td></tr>`;
+    tbody.querySelectorAll("button[data-entry]").forEach((button) => {
+      button.addEventListener("click", () => issueFromStore(button));
+    });
+    message.textContent = "";
+  } catch (err) {
+    message.textContent = `Could not load the ledger: ${err.message}`;
+  }
+}
+
+async function issueFromStore(button) {
+  const quantity = button.parentElement.querySelector(".issue-qty").value;
+  if (!window.confirm(`Record ${quantity} as handed over? This cannot be undone.`)) return;
+  button.disabled = true;
+  try {
+    await profileFetch("/api/dashboard/store-issuances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ledger_entry_id: Number(button.dataset.entry), quantity: Number(quantity) }),
+    });
+    await loadLedger();
+  } catch (err) {
+    document.getElementById("storeMessage").textContent = `Could not issue: ${err.message}`;
+    button.disabled = false;
+  }
+}
+
+document.getElementById("ledgerForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const message = document.getElementById("ledgerMessage");
+  const value = (id) => document.getElementById(id).value;
+  if (!window.confirm("Ledger lines are permanent. Save this one?")) return;
+  const submit = event.submitter;
+  submit.disabled = true;
+  try {
+    const result = await profileFetch("/api/dashboard/ledger", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        payment_reference: value("ledgerPayment"),
+        student_id: Number(value("ledgerStudent")),
+        items: [{ item_name: value("ledgerItem"), quantity: value("ledgerQty"), unit_amount: value("ledgerPrice") }],
+      }),
+    });
+    document.getElementById("ledgerItem").value = "";
+    document.getElementById("ledgerPrice").value = "";
+    message.textContent = `Saved. ${formatMoney(result.remaining)} of this payment is still unallocated.`;
+    await loadLedger();
+  } catch (err) {
+    message.textContent = `Could not save: ${err.message}`;
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+const classLabel = (item) => `${item.level} ${item.name}${item.section ? ` ${item.section}` : ""}`;
+let myAssignments = { unrestricted: true, assignments: [], traits: {} };
 let academicData = {
   classes: [],
   sessions: [],
@@ -594,6 +772,114 @@ function renderAcademicLists() {
   );
 }
 
+// A teacher can only pick subjects they teach in the chosen class (all subjects for their own form class).
+function limitSubjectsToClass(classSelectId, subjectSelectId) {
+  if (myAssignments.unrestricted) return;
+  const classId = document.getElementById(classSelectId).value;
+  const select = document.getElementById(subjectSelectId);
+  const mine = myAssignments.assignments.filter((a) => String(a.class_id) === classId);
+  const formTeacher = mine.some((a) => a.subject_id === null);
+  const allowed = new Set(mine.filter((a) => a.subject_id !== null).map((a) => String(a.subject_id)));
+  const previous = select.value;
+  [...select.options].forEach((option) => {
+    if (!option.value) return;
+    option.hidden = !(formTeacher || allowed.has(option.value));
+    option.disabled = option.hidden;
+  });
+  if (previous && select.selectedOptions[0]?.disabled) select.value = "";
+}
+
+function renderMyAssignments() {
+  const text = document.getElementById("myAssignmentsText");
+  if (!text || myAssignments.unrestricted) return;
+  const list = myAssignments.assignments;
+  if (!list.length) {
+    text.textContent = "You have not been assigned any classes or subjects yet. Ask your school admin to assign them to you.";
+    return;
+  }
+  const forms = list.filter((a) => a.subject_id === null).map((a) => a.class_name);
+  const subjects = list.filter((a) => a.subject_id !== null).map((a) => `${a.subject_name} (${a.class_name})`);
+  text.textContent = [
+    forms.length ? `Class teacher of: ${forms.join(", ")}.` : "",
+    subjects.length ? `You teach: ${subjects.join(", ")}.` : "",
+  ].filter(Boolean).join(" ");
+}
+
+function refreshSkillsSelects() {
+  const classes = myAssignments.unrestricted
+    ? academicData.classes
+    : academicData.classes.filter((c) => myAssignments.assignments.some((a) => a.subject_id === null && String(a.class_id) === String(c.id)));
+  populateAcademicSelect("skillsClass", classes, classLabel, classes.length ? "Select class" : "No class assigned as class teacher");
+  populateAcademicSelect("skillsSession", academicData.sessions, (item) => `${item.session_name} — ${item.term}`, "Select session");
+  const classId = document.getElementById("skillsClass").value;
+  populateAcademicSelect("skillsStudent",
+    academicData.students.filter((st) => classId && String(st.current_class_id) === classId),
+    (item) => `${item.admission_number} — ${item.first_name} ${item.last_name}`, "Select student");
+}
+
+const SKILL_LABELS = { psychomotor: "Psychomotor", affective: "Affective (behaviour)", physical_health: "Physical & health" };
+
+function buildSkillsGrid(traits, ratings = []) {
+  const current = new Map(ratings.map((r) => [`${r.domain}|${r.trait}`, r.rating]));
+  document.getElementById("skillsGrid").innerHTML = Object.entries(traits).map(([domain, names]) => `
+    <fieldset><legend>${escapeHtml(SKILL_LABELS[domain] || domain)}</legend>
+    ${names.map((trait) => `<label>${escapeHtml(trait)}
+      <select data-domain="${escapeHtml(domain)}" data-trait="${escapeHtml(trait)}">
+        <option value="">—</option>
+        ${[1, 2, 3, 4, 5].map((n) => `<option value="${n}"${current.get(`${domain}|${trait}`) === n ? " selected" : ""}>${n}</option>`).join("")}
+      </select></label>`).join("")}
+    </fieldset>`).join("");
+}
+
+async function loadSkillsRecord() {
+  const studentId = document.getElementById("skillsStudent").value;
+  const sessionId = document.getElementById("skillsSession").value;
+  const message = document.getElementById("skillsMessage");
+  const traits = myAssignments.traits && Object.keys(myAssignments.traits).length ? myAssignments.traits : null;
+  if (!studentId || !sessionId) {
+    if (traits) buildSkillsGrid(traits);
+    document.getElementById("skillsStrengths").value = "";
+    return;
+  }
+  try {
+    const data = await profileFetch(`/api/dashboard/skills?student_id=${encodeURIComponent(studentId)}&session_id=${encodeURIComponent(sessionId)}`);
+    myAssignments.traits = data.traits;
+    buildSkillsGrid(data.traits, data.ratings);
+    document.getElementById("skillsStrengths").value = data.strengths || "";
+    message.textContent = "";
+  } catch (err) {
+    message.textContent = `Could not load skills record: ${err.message}`;
+  }
+}
+
+document.getElementById("skillsClass").addEventListener("change", () => { refreshSkillsSelects(); loadSkillsRecord(); });
+document.getElementById("skillsStudent").addEventListener("change", loadSkillsRecord);
+document.getElementById("skillsSession").addEventListener("change", loadSkillsRecord);
+document.getElementById("skillsForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const message = document.getElementById("skillsMessage");
+  const ratings = {};
+  document.querySelectorAll("#skillsGrid select").forEach((select) => {
+    if (!select.value) return;
+    (ratings[select.dataset.domain] ||= {})[select.dataset.trait] = Number(select.value);
+  });
+  try {
+    await profileFetch("/api/dashboard/skills", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        student_id: Number(document.getElementById("skillsStudent").value),
+        session_id: Number(document.getElementById("skillsSession").value),
+        ratings,
+        strengths: document.getElementById("skillsStrengths").value,
+      }),
+    });
+    message.textContent = "Skills record saved.";
+  } catch (err) {
+    message.textContent = `Could not save: ${err.message}`;
+  }
+});
+
 function refreshAcademicSelects() {
   populateAcademicSelect("assessmentClass", academicData.classes, (item) => `${item.level} ${item.name}${item.section ? ` ${item.section}` : ""}`, "Select class");
   populateAcademicSelect("questionClass", academicData.classes, (item) => `${item.level} ${item.name}${item.section ? ` ${item.section}` : ""}`, "Select class");
@@ -607,8 +893,28 @@ function refreshAcademicSelects() {
   populateAcademicSelect("scoreStaff", academicData.staff, (item) => `${item.first_name} ${item.last_name} (${item.staff_code})`, "Select staff");
   populateAcademicSelect("scoreStudent", academicData.students, (item) => `${item.admission_number} — ${item.first_name} ${item.last_name}`, "Select student");
   populateAcademicSelect("resultsStudent", academicData.students, (item) => `${item.admission_number} — ${item.first_name} ${item.last_name}`, "Select student");
+  // A teacher's records are always under their own name.
+  if (currentRole === "teacher") {
+    for (const id of ["assessmentStaff", "questionStaff", "scoreStaff"]) {
+      const select = document.getElementById(id);
+      if (select.options.length === 2) select.selectedIndex = 1;
+    }
+  }
   populateAcademicSelect("scoreAssessment", academicData.assessments, (item) => `${item.title} — ${item.subject_name} (${item.max_score})`, "Select assessment");
+  limitSubjectsToClass("assessmentClass", "assessmentSubject");
+  limitSubjectsToClass("questionClass", "questionSubject");
+  renderMyAssignments();
+  refreshSkillsSelects();
 }
+document.getElementById("scoreAssessment").addEventListener("change", () => {
+  const assessment = academicData.assessments.find((a) => String(a.id) === document.getElementById("scoreAssessment").value);
+  const students = assessment
+    ? academicData.students.filter((st) => String(st.current_class_id) === String(assessment.class_id))
+    : academicData.students;
+  populateAcademicSelect("scoreStudent", students, (item) => `${item.admission_number} — ${item.first_name} ${item.last_name}`, "Select student");
+});
+document.getElementById("assessmentClass").addEventListener("change", () => limitSubjectsToClass("assessmentClass", "assessmentSubject"));
+document.getElementById("questionClass").addEventListener("change", () => limitSubjectsToClass("questionClass", "questionSubject"));
 
 async function loadAcademics() {
   const routes = [
@@ -621,6 +927,11 @@ async function loadAcademics() {
     ["scores", "/api/dashboard/scores", "scores"],
     ["questions", "/api/dashboard/questions", "questions"],
   ];
+  try {
+    myAssignments = { ...myAssignments, ...(await profileFetch("/api/dashboard/my-assignments")) };
+  } catch (err) {
+    myAssignments = { unrestricted: currentRole !== "teacher", assignments: [], traits: myAssignments.traits };
+  }
   const results = await Promise.allSettled(routes.map(([, url]) => profileFetch(url)));
   const failures = [];
   results.forEach((result, index) => {
@@ -913,12 +1224,54 @@ document.querySelectorAll(".dashboard-tab").forEach((button) => {
       await Promise.all([loadClasses(), loadStudents()]);
     } else if (button.dataset.view === "staffView") {
       await loadStaff();
+    } else if (button.dataset.view === "ledgerView") {
+      await loadLedger();
     } else if (button.dataset.view === "academicsView") {
       await loadAcademics();
     } else if (button.dataset.view === "reportsView") {
       await loadReports();
+    } else if (button.dataset.view === "signInView") {
+      await loadSignInPage();
     }
   });
+});
+
+// Owners and admins set how their school's sign-in page looks.
+const SIGN_IN_FIELDS = ["title", "tagline", "logo_url", "primary_color", "background_color", "footer_note"];
+
+async function loadSignInPage() {
+  const message = document.getElementById("signInMessage");
+  const form = document.getElementById("signInForm");
+  try {
+    const response = await adminFetch("/api/dashboard/sign-in-page");
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+    const { settings } = body;
+    for (const field of SIGN_IN_FIELDS) form.elements[field].value = settings[field] || "";
+    message.textContent = "";
+  } catch (err) {
+    message.textContent = `Could not load the sign-in page: ${err.message}`;
+  }
+  document.getElementById("signInPreview").href = session && session.school ? `/school/${session.school}` : "/";
+}
+
+document.getElementById("signInForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const message = document.getElementById("signInMessage");
+  const body = Object.fromEntries(SIGN_IN_FIELDS.map((field) => [field, form.elements[field].value.trim()]));
+  try {
+    const response = await adminFetch("/api/dashboard/sign-in-page", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+    message.textContent = "Saved. Open the sign-in page to see the change.";
+  } catch (err) {
+    message.textContent = `Could not save: ${err.message}`;
+  }
 });
 
 document.getElementById("studentForm").addEventListener("submit", async (event) => {
@@ -1009,10 +1362,9 @@ document.getElementById("printBtn").addEventListener("click", async () => {
   if (ref) printReceipt(ref, details);
 });
 
-loadTickets();
-loadDeliveryStatus();
 
 async function readDashboardEvents() {
+  if (currentRole === "teacher") return new Promise(() => {});
   const response = await adminFetch("/api/dashboard/events");
   if (!response.ok || !response.body) {
     throw new Error(`Dashboard events returned HTTP ${response.status}`);
@@ -1063,4 +1415,22 @@ async function keepDashboardEventsConnected() {
   }
 }
 
-keepDashboardEventsConnected();
+async function startDashboard() {
+  if (!session || !session.token || session.area !== "school") return goToSignIn();
+  try {
+    const response = await fetch("/api/auth/me", { headers: { "x-session-token": session.token, ...(session.school ? { "x-school-slug": session.school } : {}) } });
+    if (response.status === 401 || response.status === 403 || response.status === 404) return goToSignIn();
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    applyRole((await response.json()).actor);
+  } catch (err) {
+    document.body.classList.remove("locked");
+    document.getElementById("receiptActionMessage").textContent = "Could not reach the server. Refresh to try again.";
+    return;
+  }
+  document.body.classList.remove("locked");
+  loadTickets();
+  loadDeliveryStatus();
+  keepDashboardEventsConnected();
+}
+
+startDashboard();

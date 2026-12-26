@@ -6,7 +6,7 @@
   <title>EDUBASE — School Owner Payment & Store Desk</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body>
+<body class="locked">
   <header class="topbar no-print">
     <div class="brand">
       <span class="brand-mark">EB</span>
@@ -17,7 +17,8 @@
     </div>
     <div class="actions">
       <input id="searchInput" type="search" placeholder="Search reference or payer..." />
-      <button id="adminKeyBtn" class="secondary" type="button">Admin Key</button>
+      <span id="actorBadge" class="badge"></span>
+      <button id="signOutBtn" class="secondary" type="button">Sign out</button>
       <button id="refreshBtn" type="button">Refresh</button>
     </div>
   </header>
@@ -28,6 +29,8 @@
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="studentsView">Students</button>
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="staffView">Staff</button>
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="academicsView">Academics</button>
+      <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="signInView">Sign-in page</button>
+      <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="ledgerView">Ledger &amp; Store</button>
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="reportsView">Overview / Reports</button>
     </nav>
 
@@ -103,7 +106,7 @@
           </table>
         </div>
       </section>
-      <details class="panel class-editor">
+      <details class="panel class-editor" data-roles="owner admin">
         <summary>Add Class</summary>
         <form id="classForm" class="profile-form">
           <label>Class name<input name="name" required /></label>
@@ -144,18 +147,44 @@
         <p id="staffMessage" class="profile-message" aria-live="polite"></p>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Staff code</th><th>Name</th><th>Role</th><th>Contact</th><th>Status</th></tr></thead>
-            <tbody id="staffBody"><tr><td colspan="5" class="muted">Load staff profiles to view records.</td></tr></tbody>
+            <thead><tr><th>Staff code</th><th>Name</th><th>Role</th><th>Contact</th><th>Status</th><th>Login</th></tr></thead>
+            <tbody id="staffBody"><tr><td colspan="6" class="muted">Load staff profiles to view records.</td></tr></tbody>
           </table>
         </div>
+      </section>
+
+      <section id="assignmentPanel" class="panel hidden">
+        <div class="panel-head profile-head">
+          <h2 id="assignmentTitle">Teaching assignments</h2>
+          <button type="button" id="assignmentClose" class="secondary small">Close</button>
+        </div>
+        <p class="muted">Nursery and primary: make the teacher the class teacher of a class. Secondary: add each subject they teach in a class; make them class teacher only for their own form class.</p>
+        <form id="assignmentForm" class="profile-form">
+          <label>Class<select id="assignmentClass" required></select></label>
+          <label>Role in that class
+            <select id="assignmentSubject">
+              <option value="">Class teacher (all subjects + skills records)</option>
+            </select>
+          </label>
+          <button type="submit">Add</button>
+        </form>
+        <p id="assignmentMessage" class="profile-message" aria-live="polite"></p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Class</th><th>Handles</th><th></th></tr></thead>
+          <tbody id="assignmentBody"><tr><td colspan="3" class="muted">No assignments yet.</td></tr></tbody>
+        </table></div>
       </section>
     </section>
 
     <section id="academicsView" class="dashboard-view hidden" role="tabpanel">
       <p id="academicsLoadMessage" class="profile-message" aria-live="polite"></p>
+      <section class="panel" id="myAssignmentsPanel" data-roles="teacher">
+        <h2>My classes</h2>
+        <p id="myAssignmentsText" class="muted">Loading…</p>
+      </section>
       <section class="panel">
         <h2>Subjects</h2>
-        <form id="subjectForm" class="profile-form">
+        <form id="subjectForm" class="profile-form" data-roles="owner admin">
           <h3>Add Subject</h3>
           <label>Subject name<input name="name" required /></label>
           <label>Subject code<input name="code" required /></label>
@@ -170,7 +199,7 @@
 
       <section class="panel">
         <h2>Academic Sessions</h2>
-        <form id="sessionForm" class="profile-form">
+        <form id="sessionForm" class="profile-form" data-roles="owner admin">
           <h3>Add Academic Session</h3>
           <label>Session name<input name="session_name" placeholder="e.g. 2026/2027" required /></label>
           <label>Term<input name="term" placeholder="e.g. First Term" required /></label>
@@ -262,6 +291,64 @@
         <div class="table-wrap"><table>
           <thead><tr><th>Question</th><th>Class</th><th>Subject</th><th>Type</th><th>Options</th><th>Answer</th></tr></thead>
           <tbody id="questionsBody"><tr><td colspan="6" class="muted">No questions loaded.</td></tr></tbody>
+        </table></div>
+      </section>
+
+      <section class="panel" id="skillsPanel" data-roles="owner admin teacher">
+        <h2>Skills &amp; conduct</h2>
+        <p class="muted">Psychomotor, affective and physical/health ratings (1 = poor, 5 = excellent), plus the student's strengths. Class teachers only.</p>
+        <form id="skillsForm" class="profile-form">
+          <label>Class<select id="skillsClass"></select></label>
+          <label>Session<select id="skillsSession" required></select></label>
+          <label>Student<select id="skillsStudent" required></select></label>
+          <div id="skillsGrid"></div>
+          <label>Strengths and comments<textarea id="skillsStrengths" maxlength="1000"></textarea></label>
+          <button type="submit">Save skills record</button>
+        </form>
+        <p id="skillsMessage" class="profile-message" aria-live="polite"></p>
+      </section>
+    </section>
+
+    <section id="signInView" class="dashboard-view hidden" role="tabpanel" data-roles="owner admin">
+      <section class="panel">
+        <h2>Sign-in page</h2>
+        <p class="modal-sub">This is the page your staff see at your school's address. Change the wording, logo and colours to suit your school.</p>
+        <form id="signInForm" class="profile-form">
+          <label>Page title (optional)<input name="title" maxlength="80" placeholder="e.g. Greenfield Portal" /></label>
+          <label>Tagline<input name="tagline" maxlength="160" /></label>
+          <label>Logo address (optional, https://)<input name="logo_url" maxlength="500" placeholder="https://your-school.org/logo.png" /></label>
+          <label>Main colour<input name="primary_color" type="color" value="#d4af37" /></label>
+          <label>Background colour<input name="background_color" type="color" value="#0c0d10" /></label>
+          <label>Footer note (optional)<input name="footer_note" maxlength="200" placeholder="e.g. Call the bursar on 0800 000 000 for help" /></label>
+          <div class="action-group">
+            <button type="submit">Save sign-in page</button>
+            <a id="signInPreview" class="button secondary" target="_blank" rel="noopener" href="/">Open sign-in page</a>
+          </div>
+        </form>
+        <p id="signInMessage" class="profile-message" aria-live="polite"></p>
+      </section>
+    </section>
+
+    <section id="ledgerView" class="dashboard-view hidden" role="tabpanel">
+      <section class="panel" data-roles="owner admin bursar">
+        <h2>Record what a payment was for</h2>
+        <p class="modal-sub">Ledger lines are permanent. Check them before saving.</p>
+        <form id="ledgerForm" class="profile-form">
+          <label>Payment<select id="ledgerPayment" required></select></label>
+          <label>Student<select id="ledgerStudent" required></select></label>
+          <label>Item<input id="ledgerItem" required placeholder="e.g. School uniform" /></label>
+          <label>Quantity<input id="ledgerQty" type="number" min="0.001" step="0.001" value="1" required /></label>
+          <label>Unit price<input id="ledgerPrice" type="number" min="0" step="0.01" required /></label>
+          <button type="submit">Add ledger line</button>
+        </form>
+        <p id="ledgerMessage" class="profile-message" aria-live="polite"></p>
+      </section>
+      <section class="panel">
+        <h2>Ledger and store issuance</h2>
+        <p id="storeMessage" class="profile-message" aria-live="polite"></p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Payment ref</th><th>Student</th><th>Item</th><th>Qty</th><th>Amount</th><th>Issued</th><th>Hand over</th></tr></thead>
+          <tbody id="ledgerBody"><tr><td colspan="7" class="muted">No ledger lines loaded.</td></tr></tbody>
         </table></div>
       </section>
     </section>
@@ -365,19 +452,6 @@
       </section>
     </section>
   </main>
-
-  <div id="adminAuthModal" class="modal hidden no-print" role="dialog" aria-modal="true" aria-labelledby="adminAuthTitle">
-    <div class="modal-card admin-auth-card">
-      <h3 id="adminAuthTitle">Admin access</h3>
-      <p class="modal-sub">Enter the admin key to load and manage dashboard records. The key stays in memory for this page only.</p>
-      <form id="adminAuthForm">
-        <label for="adminKeyInput">Admin key</label>
-        <input id="adminKeyInput" type="password" autocomplete="off" required />
-        <p id="adminAuthMessage" class="auth-message" aria-live="polite"></p>
-        <button type="submit">Continue</button>
-      </form>
-    </div>
-  </div>
 
   <!-- Receipt Details Modal -->
   <div id="receiptModal" class="modal hidden no-print">
