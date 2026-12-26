@@ -4,15 +4,17 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sign in — EDUBASE</title>
+  <meta name="description" content="Sign in" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body class="login-page">
   <main class="login-wrap">
     <div class="brand login-brand">
-      <span class="brand-mark">EB</span>
+      <img id="brandLogo" class="brand-logo hidden" alt="" />
+      <span id="brandMark" class="brand-mark">EB</span>
       <div>
-        <h1>EDUBASE</h1>
-        <p>Payments, store and school records</p>
+        <h1 id="brandName">EDUBASE</h1>
+        <p id="brandTagline">Payments, store and school records</p>
       </div>
     </div>
 
@@ -37,6 +39,7 @@
       <p id="loginMessage" class="auth-message" role="alert" aria-live="polite"></p>
       <p class="login-help">Forgot your password? Ask your school's admin to reset it.</p>
     </section>
+    <p id="footerNote" class="login-help hidden"></p>
   </main>
   <script src="login.js"></script>
 </body>

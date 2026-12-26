@@ -189,6 +189,41 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
       assert.equal((await assessment({ token: tSub.token, id: tSub.id }, ss1, physics, "Again")).status, 403);
     }
 
+    // Each school's own sign-in page: public display settings only, editable by owner and admin.
+    {
+      const pageOf = (host) => call(host, "GET", "/api/school-page", {});
+      const before = await pageOf(A);
+      assert.equal(before.status, 200);
+      assert.equal(before.name, "Alpha");
+      assert.equal(before.primary_color, "#d4af37", "default colour");
+      const saved = await call(A, "POST", "/api/dashboard/sign-in-page", { ...owner, body: { title: "Alpha Portal", tagline: "Welcome, parents and staff", logo_url: "https://alpha.example.org/logo.png", primary_color: "#00aa55", background_color: "#101820", footer_note: "Call the bursar on 0800 000" } });
+      assert.equal(saved.status, 200);
+      assert.equal(saved.settings.primary_color, "#00aa55");
+      const after = await pageOf(A);
+      assert.equal(after.title, "Alpha Portal");
+      assert.equal(after.logo_url, "https://alpha.example.org/logo.png");
+      assert.deepEqual(Object.keys(after).filter((k) => k !== "status").sort(), ["background_color", "footer_note", "logo_url", "name", "primary_color", "tagline", "title"], "nothing secret is shared");
+      const other = await pageOf(B);
+      assert.equal(other.name, "Beta");
+      assert.equal(other.title, "", "another school's page is untouched");
+      assert.equal(other.primary_color, "#d4af37");
+      assert.equal((await pageOf("nowhere.edu.test")).status, 404, "unknown school address");
+      assert.equal((await call(A, "GET", "/api/dashboard/sign-in-page", owner)).settings.title, "Alpha Portal");
+
+      const bad = (body) => call(A, "POST", "/api/dashboard/sign-in-page", { ...owner, body: { title: "", ...body } });
+      assert.equal((await bad({ logo_url: "javascript:alert(1)" })).status, 400, "javascript logo");
+      assert.equal((await bad({ logo_url: "http://plain.example.org/logo.png" })).status, 400, "plain http logo");
+      assert.equal((await bad({ primary_color: "red" })).status, 400, "colour name");
+      assert.equal((await bad({ background_color: "#12345" })).status, 400, "short colour");
+      assert.equal((await bad({ title: "x".repeat(81) })).status, 400, "long title");
+      assert.equal((await bad({ admin_api_key_hash: "x" })).status, 400, "unknown setting");
+      assert.equal((await bad({ primary_color: "#112233" })).status, 200, "valid colour accepted");
+      assert.equal((await call(A, "POST", "/api/dashboard/sign-in-page", { token: tokens.teacher.token, body: { title: "Hacked" } })).status, 403, "teacher cannot edit");
+      assert.equal((await call(A, "POST", "/api/dashboard/sign-in-page", { token: tokens.bursar.token, body: { title: "Hacked" } })).status, 403, "bursar cannot edit");
+      assert.equal((await pageOf(A)).title, "", "failed edits changed nothing");
+      assert.equal((await call(A, "POST", "/api/dashboard/sign-in-page", { token: tokens.admin.token, body: { title: "Alpha Portal" } })).status, 200, "admin can edit");
+    }
+
     // Sign-in by key: developer, school owner, and the separation between them.
     const keyLogin = (host, key) => call(host, "POST", "/api/auth/key-login", { body: { key } });
     const dev = await keyLogin(A, "platform-key");

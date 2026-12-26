@@ -36,6 +36,12 @@ School owners and admins can also add staff and reset passwords from their own *
 Passwords are stored scrambled and cannot be looked up later, so write down the ones you choose. Staff codes ignore capital letters.
 A school other than the first needs its own address (see Deploying), and its people sign in there.
 
+### Each school's sign-in page
+Every school's sign-in page is at its own address and shows its own title, tagline, logo, main and background
+colours, and footer note. Owners and admins change these on the **Sign-in page** tab. Only these display settings are
+public; keys and secrets never are. Logos must be full `https://` addresses. Developers see each school's address as a
+link on `/platform`.
+
 Sessions last 12 hours and end on sign out. A new school admin key signs out anyone using the old one.
 
 | Role | Can use |

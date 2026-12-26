@@ -1229,8 +1229,48 @@ document.querySelectorAll(".dashboard-tab").forEach((button) => {
       await loadAcademics();
     } else if (button.dataset.view === "reportsView") {
       await loadReports();
+    } else if (button.dataset.view === "signInView") {
+      await loadSignInPage();
     }
   });
+});
+
+// Owners and admins set how their school's sign-in page looks.
+const SIGN_IN_FIELDS = ["title", "tagline", "logo_url", "primary_color", "background_color", "footer_note"];
+
+async function loadSignInPage() {
+  const message = document.getElementById("signInMessage");
+  const form = document.getElementById("signInForm");
+  try {
+    const response = await adminFetch("/api/dashboard/sign-in-page");
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+    const { settings } = body;
+    for (const field of SIGN_IN_FIELDS) form.elements[field].value = settings[field] || "";
+    message.textContent = "";
+  } catch (err) {
+    message.textContent = `Could not load the sign-in page: ${err.message}`;
+  }
+  document.getElementById("signInPreview").href = "/";
+}
+
+document.getElementById("signInForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const message = document.getElementById("signInMessage");
+  const body = Object.fromEntries(SIGN_IN_FIELDS.map((field) => [field, form.elements[field].value.trim()]));
+  try {
+    const response = await adminFetch("/api/dashboard/sign-in-page", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+    message.textContent = "Saved. Open the sign-in page to see the change.";
+  } catch (err) {
+    message.textContent = `Could not save: ${err.message}`;
+  }
 });
 
 document.getElementById("studentForm").addEventListener("submit", async (event) => {

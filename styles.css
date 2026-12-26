@@ -319,3 +319,5 @@ body.locked .topbar, body.locked main, body.locked .container { visibility: hidd
 
 #skillsGrid fieldset { border: 1px solid #d9dee7; border-radius: 8px; margin: 8px 0; padding: 8px 12px; display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
 #skillsGrid legend { font-weight: 600; padding: 0 6px; }
+
+.brand-logo { max-height: 48px; max-width: 160px; object-fit: contain; }

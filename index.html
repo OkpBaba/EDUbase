@@ -29,6 +29,7 @@
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="studentsView">Students</button>
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="staffView">Staff</button>
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="academicsView">Academics</button>
+      <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="signInView">Sign-in page</button>
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="ledgerView">Ledger &amp; Store</button>
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="reportsView">Overview / Reports</button>
     </nav>
@@ -305,6 +306,26 @@
           <button type="submit">Save skills record</button>
         </form>
         <p id="skillsMessage" class="profile-message" aria-live="polite"></p>
+      </section>
+    </section>
+
+    <section id="signInView" class="dashboard-view hidden" role="tabpanel" data-roles="owner admin">
+      <section class="panel">
+        <h2>Sign-in page</h2>
+        <p class="modal-sub">This is the page your staff see at your school's address. Change the wording, logo and colours to suit your school.</p>
+        <form id="signInForm" class="profile-form">
+          <label>Page title (optional)<input name="title" maxlength="80" placeholder="e.g. Greenfield Portal" /></label>
+          <label>Tagline<input name="tagline" maxlength="160" /></label>
+          <label>Logo address (optional, https://)<input name="logo_url" maxlength="500" placeholder="https://your-school.org/logo.png" /></label>
+          <label>Main colour<input name="primary_color" type="color" value="#d4af37" /></label>
+          <label>Background colour<input name="background_color" type="color" value="#0c0d10" /></label>
+          <label>Footer note (optional)<input name="footer_note" maxlength="200" placeholder="e.g. Call the bursar on 0800 000 000 for help" /></label>
+          <div class="action-group">
+            <button type="submit">Save sign-in page</button>
+            <a id="signInPreview" class="button secondary" target="_blank" rel="noopener" href="/">Open sign-in page</a>
+          </div>
+        </form>
+        <p id="signInMessage" class="profile-message" aria-live="polite"></p>
       </section>
     </section>
 

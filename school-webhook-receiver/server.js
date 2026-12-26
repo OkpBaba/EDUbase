@@ -819,6 +819,43 @@ app.get("/api/dashboard/classes", async (req, res) => {
   }
 });
 
+const { cleanSignInPage, publicSignInPage } = require("./signin-page");
+
+// Public: the sign-in page of the school whose address was used. Display settings only.
+app.get("/api/school-page", resolveSchoolTenant, async (req, res) => {
+  try {
+    const { rows } = await pool.query("SELECT name, sign_in_page FROM schools WHERE id = $1", [req.schoolId]);
+    return res.json(publicSignInPage(rows[0]?.name || req.schoolName || "EDUBASE", rows[0]?.sign_in_page));
+  } catch (err) {
+    console.error("Sign-in page failed", { code: err.code || "unknown" });
+    return res.status(500).json({ error: "Unable to load the sign-in page" });
+  }
+});
+
+app.get("/api/dashboard/sign-in-page", async (req, res) => {
+  try {
+    const { rows } = await pool.query(`SELECT sign_in_page FROM schools WHERE id = $1`, [tenantIdSql(req)]);
+    return res.json({ settings: publicSignInPage("", rows[0]?.sign_in_page) });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load the sign-in page");
+  }
+});
+
+app.post("/api/dashboard/sign-in-page", async (req, res) => {
+  const cleaned = cleanSignInPage(req.body);
+  if (cleaned.error) return res.status(400).json({ error: cleaned.error });
+  try {
+    const { rows } = await pool.query(
+      `UPDATE schools SET sign_in_page = $1::jsonb, updated_at = NOW() WHERE id = $2 RETURNING sign_in_page`,
+      [JSON.stringify(cleaned.value), tenantIdSql(req)]
+    );
+    if (!rows.length) return res.status(404).json({ error: "School not found" });
+    return res.json({ settings: publicSignInPage("", rows[0].sign_in_page) });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to save the sign-in page");
+  }
+});
+
 app.get("/api/dashboard/school", (req, res) => {
   return res.json({
     school: {

@@ -50,7 +50,13 @@ async function load() {
     link.href = `/platform/school?id=${encodeURIComponent(school.id)}`;
     link.textContent = school.name;
     name.replaceChildren(link);
-    cell(row, addressOf(school));
+    const address = cell(row, "");
+    const sign = document.createElement("a");
+    sign.href = domain && school.slug !== "default" ? `${window.location.protocol}//${addressOf(school)}/` : "/";
+    sign.target = "_blank";
+    sign.rel = "noopener";
+    sign.textContent = addressOf(school);
+    address.replaceChildren(sign);
     cell(row, school.has_admin_key ? "Set" : "Not set");
     cell(row, school.has_webhook_secret ? "Set" : "Not set");
     const actions = row.insertCell();

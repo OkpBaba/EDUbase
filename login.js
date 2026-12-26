@@ -47,6 +47,39 @@ $("staffForm").addEventListener("submit", (event) =>
 $("keyForm").addEventListener("submit", (event) =>
   submit(event, "/api/auth/key-login", { key: $("adminKey").value }, "That key was not recognised."));
 
+// Each school's sign-in page: its own wording, logo and colours. Anything missing keeps the EDUBASE look.
+async function applySchoolPage() {
+  try {
+    const response = await fetch("/api/school-page");
+    if (!response.ok) return;
+    const page = await response.json();
+    const title = page.title || (page.name ? `Sign in to ${page.name}` : "Sign in");
+    document.title = `${title} — EDUBASE`;
+    $("brandName").textContent = page.name || "EDUBASE";
+    $("brandTagline").textContent = page.tagline || "";
+    $("brandTagline").classList.toggle("hidden", !page.tagline);
+    $("loginTitle").textContent = title;
+    if (page.logo_url) {
+      const logo = $("brandLogo");
+      logo.onerror = () => { logo.classList.add("hidden"); $("brandMark").classList.remove("hidden"); };
+      logo.onload = () => { $("brandMark").classList.add("hidden"); };
+      logo.alt = page.name || "";
+      logo.src = page.logo_url;
+      logo.classList.remove("hidden");
+    }
+    if (page.footer_note) {
+      $("footerNote").textContent = page.footer_note;
+      $("footerNote").classList.remove("hidden");
+    }
+    const root = document.documentElement.style;
+    if (/^#[0-9a-fA-F]{6}$/.test(page.primary_color || "")) root.setProperty("--gold", page.primary_color);
+    if (/^#[0-9a-fA-F]{6}$/.test(page.background_color || "")) root.setProperty("--bg", page.background_color);
+  } catch {
+    // Keep the default page if the school's settings cannot be loaded.
+  }
+}
+applySchoolPage();
+
 // Someone already signed in goes straight to their area.
 (async () => {
   let session = null;
