@@ -373,6 +373,8 @@ function parseSchoolSlug(host) {
     const slug = hostname.slice(0, -(baseDomain.length + 1));
     return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(slug) ? slug : null;
   }
+  const renderHostname = normalizeHost(process.env.RENDER_EXTERNAL_HOSTNAME);
+  if (renderHostname && hostname === renderHostname) return "default";
   if (process.env.NODE_ENV !== "production" && isLocalHost(hostname)) return "default";
   return null;
 }
@@ -2128,6 +2130,7 @@ if (require.main === module) {
 }
 
 module.exports = app;
+module.exports.parseSchoolSlug = parseSchoolSlug;
 module.exports.verifyMoniepointRequest = verifyMoniepointRequest;
 module.exports.extractPaymentEvent = extractPaymentEvent;
 module.exports.isPosSuccess = isPosSuccess;

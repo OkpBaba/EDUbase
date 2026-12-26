@@ -4,6 +4,7 @@
   "type": "commonjs",
   "scripts": {
     "start": "node server.js",
+    "migrate": "node migrate.js",
     "verify": "node verify-webhook.js",
     "test": "node --test"
   },

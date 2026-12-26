@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: edubase-dashboard
+    runtime: node
+    region: frankfurt
+    plan: free
+    buildCommand: npm ci --prefix school-webhook-receiver
+    startCommand: cd school-webhook-receiver && npm run migrate && npm start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: edubase-db
+          property: connectionString
+      - key: DEFAULT_SCHOOL_ADMIN_API_KEY
+        generateValue: true
+      - key: ADMIN_API_KEY
+        generateValue: true
+      - key: MONIEPOINT_WEBHOOK_SECRET
+        sync: false
+      - key: NODE_ENV
+        value: production
+
+databases:
+  - name: edubase-db
+    databaseName: edubase
+    user: edubase
+    region: frankfurt
+    plan: free
