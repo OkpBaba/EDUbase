@@ -34,7 +34,10 @@ Only the developer key can add a school. On `/platform`:
    Replacing a password signs that person out.
 School owners and admins can also add staff and reset passwords from their own **Staff** tab.
 Passwords are stored scrambled and cannot be looked up later, so write down the ones you choose. Staff codes ignore capital letters.
-A school other than the first needs its own address (see Deploying), and its people sign in there.
+Each school has its own sign-in link, `/school/<slug>` (for example `/school/riverside`). The developer area shows it
+when a school is created and on the school's page. Its owner and staff sign in there. Once you have your own domain,
+set `TENANT_BASE_DOMAIN` (with a wildcard DNS record pointing at Render) and `SCHOOL_LINK_STYLE=subdomain`, and the
+links change to `https://<slug>.<your domain>`. The `/school/<slug>` links keep working either way.
 
 ### Each school's sign-in page
 Every school's sign-in page is at its own address and shows its own title, tagline, logo, main and background

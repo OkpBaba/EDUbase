@@ -224,6 +224,26 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
       assert.equal((await call(A, "POST", "/api/dashboard/sign-in-page", { token: tokens.admin.token, body: { title: "Alpha Portal" } })).status, 200, "admin can edit");
     }
 
+    // Path links: /school/<slug> names the school. Credentials are still checked against that school only.
+    {
+      assert.equal((await call(A, "GET", "/school/beta", {})).status, 200, "beta's sign-in page");
+      assert.equal((await call(A, "GET", "/school/Not_Valid", {})).status, 404, "bad slug");
+      const bOwner = await call(B, "POST", "/api/dashboard/staff", { key: beta.admin_key, body: { staff_code: "BOWN", first_name: "Bea", last_name: "Owner", role: "owner" } });
+      assert.equal(bOwner.status, 201);
+      assert.equal((await call(B, "POST", `/api/dashboard/staff/${bOwner.staff.id}/password`, { key: beta.admin_key, body: { password: "Beta-Pass-1" } })).status, 200);
+      const viaPath = await call(A, "POST", "/api/auth/login", { headers: { "x-school-slug": "beta" }, body: { staff_code: "BOWN", password: "Beta-Pass-1" } });
+      assert.equal(viaPath.status, 200, "beta's owner signs in on beta's path");
+      assert.equal(viaPath.actor.role, "owner");
+      assert.equal((await call(A, "GET", "/api/dashboard/students", { headers: { "x-school-slug": "beta" }, token: viaPath.token })).status, 200);
+      assert.equal((await call(A, "GET", "/api/dashboard/students", { token: viaPath.token })).status, 401, "without the path, the session is alpha's and is refused");
+      assert.equal((await call(A, "POST", "/api/auth/login", { headers: { "x-school-slug": "beta" }, body: { staff_code: "owner", password: "password123" } })).status, 401, "alpha's staff cannot sign in to beta");
+      assert.equal((await call(A, "POST", "/api/auth/login", { headers: { "x-school-slug": "nowhere" }, body: { staff_code: "BOWN", password: "Beta-Pass-1" } })).status, 404, "unknown school");
+      assert.equal((await call(A, "POST", "/api/auth/key-login", { headers: { "x-school-slug": "beta" }, body: { key: alpha.admin_key } })).status, 403, "alpha's key on beta's path");
+      const betaKey = await call(A, "POST", "/api/auth/key-login", { headers: { "x-school-slug": "beta" }, body: { key: beta.admin_key } });
+      assert.equal(betaKey.status, 200, "beta's own key on its path");
+      assert.equal((await call(A, "GET", "/api/dashboard/students", { headers: { "x-school-slug": "beta" }, token: betaKey.token })).status, 200);
+    }
+
     // Sign-in by key: developer, school owner, and the separation between them.
     const keyLogin = (host, key) => call(host, "POST", "/api/auth/key-login", { body: { key } });
     const dev = await keyLogin(A, "platform-key");

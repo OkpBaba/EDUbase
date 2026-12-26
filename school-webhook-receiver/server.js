@@ -391,7 +391,11 @@ function tenantIdSql(req) {
 }
 
 async function resolveSchoolTenant(req, res, next) {
-  const slug = parseSchoolSlug(req.headers.host);
+  // A school's sign-in page at /school/<slug> sends its slug. Every credential is still checked against that school.
+  const sent = req.headers["x-school-slug"];
+  const slug = sent !== undefined
+    ? (/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(String(sent)) ? String(sent) : null)
+    : parseSchoolSlug(req.headers.host);
   if (!slug) return res.status(404).json({ error: "School tenant not found" });
   req.schoolSlug = slug;
 
@@ -754,6 +758,12 @@ app.get("/api/auth/me", resolveSchoolTenant, (req, res, next) => {
   }
   req.originalUrl = "/api/dashboard/school";
   return auth.requireAuth(req, res, () => res.json({ actor: req.actor, school: req.schoolName }));
+});
+
+// Each school's own sign-in page, e.g. /school/riverside. Unknown schools show the page, which then says so on sign-in.
+app.get("/school/:slug", (req, res) => {
+  if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(req.params.slug)) return res.status(404).send("Not found");
+  return res.sendFile(path.join(FRONTEND_DIR, "login.html"));
 });
 
 registerSchoolRoutes(app, { pool, requirePlatformAdminKey: auth.requirePlatform });

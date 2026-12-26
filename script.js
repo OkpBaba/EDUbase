@@ -48,6 +48,7 @@ async function adminFetch(url, options = {}) {
   if (!session || !session.token) return goToSignIn();
   const headers = new Headers(options.headers || {});
   headers.set("x-session-token", session.token);
+  if (session.school) headers.set("x-school-slug", session.school);
   const response = await fetch(url, { ...options, headers });
   if (response.status === 401) return goToSignIn();
   if (response.status === 403) {
@@ -1251,7 +1252,7 @@ async function loadSignInPage() {
   } catch (err) {
     message.textContent = `Could not load the sign-in page: ${err.message}`;
   }
-  document.getElementById("signInPreview").href = "/";
+  document.getElementById("signInPreview").href = session && session.school ? `/school/${session.school}` : "/";
 }
 
 document.getElementById("signInForm").addEventListener("submit", async (event) => {
@@ -1417,7 +1418,7 @@ async function keepDashboardEventsConnected() {
 async function startDashboard() {
   if (!session || !session.token || session.area !== "school") return goToSignIn();
   try {
-    const response = await fetch("/api/auth/me", { headers: { "x-session-token": session.token } });
+    const response = await fetch("/api/auth/me", { headers: { "x-session-token": session.token, ...(session.school ? { "x-school-slug": session.school } : {}) } });
     if (response.status === 401 || response.status === 403 || response.status === 404) return goToSignIn();
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     applyRole((await response.json()).actor);

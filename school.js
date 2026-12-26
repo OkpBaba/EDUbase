@@ -24,8 +24,15 @@ async function call(url, body) {
 
 let school = null;
 let domain = "";
+let linkStyle = "path";
 
-const addressOf = () => (domain && school.slug !== "default" ? `${school.slug}.${domain}` : school.slug);
+// The sign-in link for a school: /school/<slug> now, or its own subdomain once SCHOOL_LINK_STYLE is set.
+function signInUrl(item) {
+  const port = window.location.port ? `:${window.location.port}` : "";
+  if (item.slug === "default") return `${window.location.origin}/`;
+  if (linkStyle === "subdomain" && domain) return `${window.location.protocol}//${item.slug}.${domain}${port}/`;
+  return `${window.location.origin}/school/${item.slug}`;
+}
 
 function cell(row, text) {
   const td = row.insertCell();
@@ -48,16 +55,16 @@ function passwordsFrom(form) {
 async function loadSchool() {
   const result = await call("/platform/schools");
   domain = result.base_domain || "";
+  linkStyle = result.link_style || "path";
   school = (result.schools || []).find((s) => String(s.id) === String(schoolId));
   if (!school) throw new Error("School not found. Go back to the schools list.");
   $("schoolHeading").textContent = school.name;
   document.title = `EDUBASE — ${school.name}`;
-  const port = window.location.port ? `:${window.location.port}` : "";
   const link = document.createElement("a");
-  link.href = `${window.location.protocol}//${addressOf()}${port}/`;
+  link.href = signInUrl(school);
   link.target = "_blank";
   link.rel = "noopener";
-  link.textContent = `${addressOf()} (open sign-in page)`;
+  link.textContent = signInUrl(school);
   $("schoolAddress").replaceChildren(link);
   $("schoolAdminKey").textContent = school.has_admin_key ? "Set" : "Not set";
   $("schoolWebhook").textContent = school.has_webhook_secret ? "Set" : "Not set";

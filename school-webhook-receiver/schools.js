@@ -61,7 +61,9 @@ function registerSchoolRoutes(app, { pool, requirePlatformAdminKey }) {
   app.get("/platform/schools", requirePlatformAdminKey, async (req, res) => {
     try {
       const { rows } = await pool.query(`SELECT ${COLUMNS} FROM schools ORDER BY id`);
-      res.json({ schools: rows, base_domain: process.env.TENANT_BASE_DOMAIN || "" });
+      // Path links (/school/<slug>) until SCHOOL_LINK_STYLE=subdomain is set together with TENANT_BASE_DOMAIN.
+      const subdomains = process.env.SCHOOL_LINK_STYLE === "subdomain" && Boolean(process.env.TENANT_BASE_DOMAIN);
+      res.json({ schools: rows, base_domain: process.env.TENANT_BASE_DOMAIN || "", link_style: subdomains ? "subdomain" : "path" });
     } catch (err) { fail(res, err); }
   });
 

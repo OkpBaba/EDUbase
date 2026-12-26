@@ -22,9 +22,14 @@ async function call(url, body) {
 }
 
 let domain = "";
+let linkStyle = "path";
 
-function addressOf(school) {
-  return domain && school.slug !== "default" ? `${school.slug}.${domain}` : school.slug;
+// The sign-in link for a school: /school/<slug> now, or its own subdomain once SCHOOL_LINK_STYLE is set.
+function signInUrl(school) {
+  const port = window.location.port ? `:${window.location.port}` : "";
+  if (school.slug === "default") return `${window.location.origin}/`;
+  if (linkStyle === "subdomain" && domain) return `${window.location.protocol}//${school.slug}.${domain}${port}/`;
+  return `${window.location.origin}/school/${school.slug}`;
 }
 
 async function attempt(work, messageId = "platformMessage") {
@@ -42,6 +47,7 @@ async function load() {
   const result = await call("/platform/schools");
   if (!result.schools) return;
   domain = result.base_domain || "";
+  linkStyle = result.link_style || "path";
   $("schoolsBody").replaceChildren();
   for (const school of result.schools) {
     const row = $("schoolsBody").insertRow();
@@ -52,11 +58,10 @@ async function load() {
     name.replaceChildren(link);
     const address = cell(row, "");
     const sign = document.createElement("a");
-    const port = window.location.port ? `:${window.location.port}` : "";
-    sign.href = domain && school.slug !== "default" ? `${window.location.protocol}//${addressOf(school)}${port}/` : "/";
+    sign.href = signInUrl(school);
     sign.target = "_blank";
     sign.rel = "noopener";
-    sign.textContent = addressOf(school);
+    sign.textContent = signInUrl(school);
     address.replaceChildren(sign);
     cell(row, school.has_admin_key ? "Set" : "Not set");
     cell(row, school.has_webhook_secret ? "Set" : "Not set");
@@ -99,7 +104,7 @@ $("schoolForm").addEventListener("submit", (event) => {
       },
     });
     form.reset();
-    $("platformMessage").textContent = `School added. Owner sign-in code: ${made.owner_login.staff_code}. Open the school page to manage staff.`;
+    $("platformMessage").textContent = `School added. Send this sign-in link to the owner and staff: ${signInUrl(made.school)}`;
     showAdminKey(made.school.name, made.admin_key);
     await load();
   });
