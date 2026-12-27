@@ -743,17 +743,32 @@ app.use(express.json());
 const auth = createAuth({ pool, requireAdminKey, requirePlatformAdminKey });
 
 // Sign-in routes sit before the dashboard guard.
-app.post("/api/auth/login", resolveSchoolTenant, auth.login);
+function requireSchoolLoginLink(req, res, next) {
+  const slug = req.headers["x-school-slug"];
+  if (typeof slug !== "string" || !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(slug)) {
+    return res.status(400).json({ error: "Use your school's sign-in link." });
+  }
+  return next();
+}
+
+app.post("/api/auth/login", requireSchoolLoginLink, resolveSchoolTenant, auth.login);
 app.post("/api/auth/logout", auth.logout);
-// One box for owners and developers. The platform key opens the developer area; a school's key opens that school.
+app.post("/api/auth/platform-key-login", (req, res) => {
+  const key = typeof req.body?.key === "string" ? req.body.key.trim() : "";
+  if (!key || key.length > 300) return res.status(400).json({ error: "Enter your key" });
+  if (!auth.allowKeyAttempt(req)) return res.status(429).json({ error: "Too many attempts. Try again in 15 minutes." });
+  if (!ADMIN_API_KEY || !timingSafeEqualText(key, ADMIN_API_KEY)) {
+    return res.status(401).json({ error: "Developer key was not recognised." });
+  }
+  return auth.platformLogin(req, res);
+});
 app.post("/api/auth/key-login", (req, res, next) => {
   const key = typeof req.body?.key === "string" ? req.body.key.trim() : "";
   if (!key || key.length > 300) return res.status(400).json({ error: "Enter your key" });
   if (!auth.allowKeyAttempt(req)) return res.status(429).json({ error: "Too many attempts. Try again in 15 minutes." });
-  if (ADMIN_API_KEY && timingSafeEqualText(key, ADMIN_API_KEY)) return auth.platformLogin(req, res);
   req.headers["x-admin-key"] = key;
   return next();
-}, resolveSchoolTenant, requireAdminKey, auth.schoolKeyLogin);
+}, requireSchoolLoginLink, resolveSchoolTenant, requireAdminKey, auth.schoolKeyLogin);
 app.get("/api/auth/me", resolveSchoolTenant, (req, res, next) => {
   if (!req.header("x-session-token")) {
     return requireAdminKey(req, res, () => res.json({ actor: { role: "owner", staffId: null, name: "Admin key" }, school: req.schoolName }));
@@ -762,7 +777,11 @@ app.get("/api/auth/me", resolveSchoolTenant, (req, res, next) => {
   return auth.requireAuth(req, res, () => res.json({ actor: req.actor, school: req.schoolName }));
 });
 
-// Each school's own sign-in page, e.g. /school/riverside. Unknown schools show the page, which then says so on sign-in.
+// Each school's public home and sign-in pages, e.g. /school/riverside/home and /school/riverside.
+app.get("/school/:slug/home", (req, res) => {
+  if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(req.params.slug)) return res.status(404).send("Not found");
+  return res.sendFile(path.join(FRONTEND_DIR, "school-home.html"));
+});
 app.get("/school/:slug", (req, res) => {
   if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(req.params.slug)) return res.status(404).send("Not found");
   return res.sendFile(path.join(FRONTEND_DIR, "login.html"));
@@ -831,13 +850,23 @@ app.get("/api/dashboard/classes", async (req, res) => {
   }
 });
 
-const { cleanSignInPage, publicSignInPage } = require("./signin-page");
+const {
+  cleanSignInPage,
+  cleanHomePage,
+  cleanPortalPage,
+  publicSignInPage,
+  publicHomePage,
+  publicPortalPage,
+} = require("./signin-page");
 
 // Public: the sign-in page of the school whose address was used. Display settings only.
 app.get("/api/school-page", resolveSchoolTenant, async (req, res) => {
   try {
     const { rows } = await pool.query("SELECT name, sign_in_page FROM schools WHERE id = $1", [req.schoolId]);
-    return res.json(publicSignInPage(rows[0]?.name || req.schoolName || "EDUBASE", rows[0]?.sign_in_page));
+    return res.json({
+      slug: req.schoolSlug,
+      ...publicSignInPage(rows[0]?.name || req.schoolName || "EDUBASE", rows[0]?.sign_in_page),
+    });
   } catch (err) {
     console.error("Sign-in page failed", { code: err.code || "unknown" });
     return res.status(500).json({ error: "Unable to load the sign-in page" });
@@ -865,6 +894,67 @@ app.post("/api/dashboard/sign-in-page", async (req, res) => {
     return res.json({ settings: publicSignInPage("", rows[0].sign_in_page) });
   } catch (err) {
     return handleAcademicError(res, err, "Failed to save the sign-in page");
+  }
+});
+
+app.get("/api/school-home", resolveSchoolTenant, async (req, res) => {
+  try {
+    const { rows } = await pool.query("SELECT name, home_page FROM schools WHERE id = $1", [req.schoolId]);
+    if (!rows.length) return res.status(404).json({ error: "School not found" });
+    return res.json(publicHomePage(rows[0].name, rows[0].home_page));
+  } catch (err) {
+    console.error("School home page failed", { code: err.code || "unknown" });
+    return res.status(500).json({ error: "Unable to load the school home page" });
+  }
+});
+
+app.get("/api/dashboard/home-page", async (req, res) => {
+  try {
+    const { rows } = await pool.query("SELECT name, home_page FROM schools WHERE id = $1", [tenantIdSql(req)]);
+    if (!rows.length) return res.status(404).json({ error: "School not found" });
+    return res.json({ settings: publicHomePage(rows[0].name, rows[0].home_page) });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load the school home page");
+  }
+});
+
+app.post("/api/dashboard/home-page", async (req, res) => {
+  const cleaned = cleanHomePage(req.body);
+  if (cleaned.error) return res.status(400).json({ error: cleaned.error });
+  try {
+    const { rows } = await pool.query(
+      "UPDATE schools SET home_page = $1::jsonb, updated_at = NOW() WHERE id = $2 RETURNING name, home_page",
+      [JSON.stringify(cleaned.value), tenantIdSql(req)]
+    );
+    if (!rows.length) return res.status(404).json({ error: "School not found" });
+    return res.json({ settings: publicHomePage(rows[0].name, rows[0].home_page) });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to save the school home page");
+  }
+});
+
+app.get("/api/dashboard/portal-page", async (req, res) => {
+  try {
+    const { rows } = await pool.query("SELECT name, portal_page FROM schools WHERE id = $1", [tenantIdSql(req)]);
+    if (!rows.length) return res.status(404).json({ error: "School not found" });
+    return res.json({ settings: publicPortalPage(rows[0].name, rows[0].portal_page) });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load the school portal");
+  }
+});
+
+app.post("/api/dashboard/portal-page", async (req, res) => {
+  const cleaned = cleanPortalPage(req.body);
+  if (cleaned.error) return res.status(400).json({ error: cleaned.error });
+  try {
+    const { rows } = await pool.query(
+      "UPDATE schools SET portal_page = $1::jsonb, updated_at = NOW() WHERE id = $2 RETURNING name, portal_page",
+      [JSON.stringify(cleaned.value), tenantIdSql(req)]
+    );
+    if (!rows.length) return res.status(404).json({ error: "School not found" });
+    return res.json({ settings: publicPortalPage(rows[0].name, rows[0].portal_page) });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to save the school portal");
   }
 });
 
@@ -2366,8 +2456,20 @@ app.get("/admin/webhook-capture", requirePlatformAdminKey, async (req, res) => {
 
 // Serve only the listed frontend files. Never serve the repository folder itself.
 const FRONTEND_DIR = path.join(__dirname, "..");
+app.get("/", (req, res) => {
+  const host = normalizeHost(req.headers.host);
+  const renderHost = normalizeHost(process.env.RENDER_EXTERNAL_HOSTNAME);
+  const isDeveloperHost =
+    (process.env.NODE_ENV !== "production" && isLocalHost(host)) ||
+    (renderHost && host === renderHost);
+  if (!isDeveloperHost) {
+    const slug = parseSchoolSlug(host);
+    if (slug) return res.redirect(`/school/${encodeURIComponent(slug)}`);
+  }
+  return res.sendFile(path.join(FRONTEND_DIR, "login.html"));
+});
+
 for (const [route, file] of [
-  ["/", "login.html"],
   ["/login", "login.html"],
   ["/login.js", "login.js"],
   ["/dashboard", "index.html"],
@@ -2378,6 +2480,8 @@ for (const [route, file] of [
   ["/platform.js", "platform.js"],
   ["/platform/school", "school.html"],
   ["/school.js", "school.js"],
+  ["/school-home.js", "school-home.js"],
+  ["/branding.js", "branding.js"],
 ]) {
   app.get(route, (req, res) => res.sendFile(path.join(FRONTEND_DIR, file)));
 }

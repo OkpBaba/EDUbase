@@ -4,8 +4,13 @@
   --border: #2a2e39;
   --gold: #d4af37;
   --gold-soft: rgba(212, 175, 55, 0.14);
+  --gold-border: rgba(212, 175, 55, 0.35);
   --text: #f3f4f6;
   --muted: #9ca3af;
+  --topbar: #101216;
+  --input-bg: #0c0d10;
+  --font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  --accent-text: #111111;
   --ok: #22c55e;
   --warn: #f59e0b;
 }
@@ -13,7 +18,7 @@
 * { box-sizing: border-box; }
 body {
   margin: 0;
-  font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  font-family: var(--font-family);
   background: var(--bg);
   color: var(--text);
 }
@@ -26,7 +31,7 @@ body {
   gap: 1rem;
   padding: 1rem 1.5rem;
   border-bottom: 1px solid var(--border);
-  background: #101216;
+  background: var(--topbar);
 }
 
 .brand { display: flex; align-items: center; gap: 0.75rem; }
@@ -37,7 +42,7 @@ body {
   height: 42px;
   border-radius: 10px;
   background: var(--gold);
-  color: #111;
+  color: var(--accent-text);
   font-weight: 800;
 }
 .brand h1 { margin: 0; font-size: 1.15rem; letter-spacing: 0.06em; color: var(--gold); }
@@ -50,22 +55,38 @@ input, button {
   padding: 0.55rem 0.8rem;
   font-size: 0.9rem;
 }
+input, button, select, textarea { font-family: inherit; }
 input { background: var(--panel); color: var(--text); min-width: 220px; }
 button {
   background: var(--gold);
-  color: #111;
+  color: var(--accent-text);
   font-weight: 600;
   cursor: pointer;
   border-color: var(--gold);
 }
-button.secondary {
+button.secondary, .button.secondary {
+  display: inline-block;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--gold);
+  border-radius: 8px;
   background: transparent;
   color: var(--gold);
-  border-color: var(--gold);
+  text-decoration: none;
+  font-weight: 600;
+}
+.button:not(.secondary) {
+  display: inline-block;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--gold);
+  border-radius: 8px;
+  background: var(--gold);
+  color: var(--accent-text);
+  text-decoration: none;
+  font-weight: 600;
 }
 
 .dashboard-tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.dashboard-tab.active { background: var(--gold); color: #111; }
+.dashboard-tab.active { background: var(--gold); color: var(--accent-text); }
 .dashboard-view { display: grid; gap: 1.25rem; }
 .hidden { display: none !important; }
 .profile-head { gap: 0.75rem; flex-wrap: wrap; }
@@ -85,7 +106,7 @@ button.secondary {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 0.55rem 0.75rem;
-  background: #0c0d10;
+  background: var(--input-bg);
   color: var(--text);
   font: inherit;
 }
@@ -113,7 +134,7 @@ button.secondary {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 0.55rem 0.75rem;
-  background: #0c0d10;
+  background: var(--input-bg);
   color: var(--text);
   font: inherit;
 }
@@ -148,7 +169,7 @@ button.secondary {
   border-radius: 999px;
   background: var(--gold-soft);
   color: var(--gold);
-  border: 1px solid rgba(212, 175, 55, 0.35);
+  border: 1px solid var(--gold-border);
 }
 
 .table-wrap { overflow-x: auto; }
@@ -193,7 +214,7 @@ button.small { padding: 0.38rem 0.65rem; font-size: 0.8rem; }
 .auth-message { min-height: 1.2em; margin: 0; color: var(--warn); font-size: 0.85rem; }
 .modal-card input, .modal-card textarea {
   width: 100%;
-  background: #0c0d10;
+  background: var(--input-bg);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -307,11 +328,12 @@ body[data-role="storekeeper"] [data-receipt], body[data-role="storekeeper"] [dat
 .login-card h2 { margin: 0 0 1rem; }
 .login-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem; margin-bottom: 1rem; }
 .login-tabs button { background: transparent; color: var(--muted); border: 1px solid var(--border); }
-.login-tabs button.active { background: var(--gold-soft); color: var(--gold); border-color: rgba(212, 175, 55, 0.5); }
+.login-tabs button.active { background: var(--gold-soft); color: var(--gold); border-color: var(--gold-border); }
 .login-form { display: grid; gap: 0.9rem; }
 .login-form label { display: grid; gap: 0.35rem; font-size: 0.85rem; color: var(--muted); }
-.login-form input { width: 100%; min-width: 0; background: #0c0d10; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 0.65rem 0.75rem; font: inherit; font-size: 1rem; }
+.login-form input { width: 100%; min-width: 0; background: var(--input-bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 0.65rem 0.75rem; font: inherit; font-size: 1rem; }
 .login-help { margin: 0.5rem 0 0; font-size: 0.8rem; color: var(--muted); text-align: center; }
+#schoolHomeLink { color: var(--gold); }
 .hidden { display: none !important; }
 body.locked .topbar, body.locked main, body.locked .container { visibility: hidden; }
 .header-actions { display: flex; gap: 0.6rem; align-items: center; }
@@ -321,3 +343,26 @@ body.locked .topbar, body.locked main, body.locked .container { visibility: hidd
 #skillsGrid legend { font-weight: 600; padding: 0 6px; }
 
 .brand-logo { max-height: 48px; max-width: 160px; object-fit: contain; }
+
+.school-home-page { min-height: 100vh; display: flex; flex-direction: column; }
+.school-home-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 1rem clamp(1rem, 4vw, 3rem);
+  border-bottom: 1px solid var(--border);
+  background: var(--topbar);
+}
+.school-home-brand { display: flex; align-items: center; gap: 0.75rem; color: var(--text); text-decoration: none; font-weight: 700; }
+.school-home-content {
+  width: min(100% - 2rem, 900px);
+  margin: auto;
+  padding: clamp(3rem, 10vw, 8rem) 0;
+  text-align: center;
+}
+.school-home-content h1 { margin: 0; color: var(--gold); font-size: clamp(2rem, 6vw, 4rem); }
+.school-home-tagline { margin: 1rem 0 0; color: var(--muted); font-size: clamp(1.1rem, 3vw, 1.5rem); }
+.school-home-intro { margin: 2rem auto; max-width: 65ch; line-height: 1.7; white-space: pre-wrap; }
+.school-home-footer { padding: 1rem; border-top: 1px solid var(--border); color: var(--muted); text-align: center; }
+.portal-footer { padding: 0.75rem 1.25rem; color: var(--muted); text-align: center; font-size: 0.8rem; }

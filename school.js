@@ -29,9 +29,16 @@ let linkStyle = "path";
 // The sign-in link for a school: /school/<slug> now, or its own subdomain once SCHOOL_LINK_STYLE is set.
 function signInUrl(item) {
   const port = window.location.port ? `:${window.location.port}` : "";
-  if (item.slug === "default") return `${window.location.origin}/`;
   if (linkStyle === "subdomain" && domain) return `${window.location.protocol}//${item.slug}.${domain}${port}/`;
-  return `${window.location.origin}/school/${item.slug}`;
+  return `${window.location.origin}/school/${encodeURIComponent(item.slug)}`;
+}
+
+function schoolHomeUrl(item) {
+  const port = window.location.port ? `:${window.location.port}` : "";
+  const origin = linkStyle === "subdomain" && domain
+    ? `${window.location.protocol}//${item.slug}.${domain}${port}`
+    : window.location.origin;
+  return `${origin}/school/${encodeURIComponent(item.slug)}/home`;
 }
 
 function cell(row, text) {
@@ -66,6 +73,12 @@ async function loadSchool() {
   link.rel = "noopener";
   link.textContent = signInUrl(school);
   $("schoolAddress").replaceChildren(link);
+  const homeLink = document.createElement("a");
+  homeLink.href = schoolHomeUrl(school);
+  homeLink.target = "_blank";
+  homeLink.rel = "noopener";
+  homeLink.textContent = schoolHomeUrl(school);
+  $("schoolHomeAddress").replaceChildren(homeLink);
   $("schoolAdminKey").textContent = school.has_admin_key ? "Set" : "Not set";
   $("schoolWebhook").textContent = school.has_webhook_secret ? "Set" : "Not set";
 }

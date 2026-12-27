@@ -20,7 +20,7 @@
 
     <section class="login-card" aria-labelledby="loginTitle">
       <h2 id="loginTitle">Sign in</h2>
-      <div class="login-tabs" role="tablist">
+      <div id="loginTabs" class="login-tabs" role="tablist">
         <button type="button" role="tab" id="tabStaff" aria-selected="true" class="active">Staff</button>
         <button type="button" role="tab" id="tabKey" aria-selected="false">Admin key</button>
       </div>
@@ -32,15 +32,17 @@
       </form>
 
       <form id="keyForm" class="login-form hidden">
-        <label for="adminKey">School admin key or developer key<input id="adminKey" type="password" autocomplete="off" required /></label>
+        <label for="adminKey"><span id="keyLabel">School admin key</span><input id="adminKey" type="password" autocomplete="off" required /></label>
         <button type="submit">Sign in</button>
       </form>
 
       <p id="loginMessage" class="auth-message" role="alert" aria-live="polite"></p>
-      <p class="login-help">Forgot your password? Ask your school's admin to reset it.</p>
+      <p id="loginHelp" class="login-help">Forgot your password? Ask your school's admin to reset it.</p>
     </section>
+    <a id="schoolHomeLink" class="login-help hidden" href="#">Visit school home</a>
     <p id="footerNote" class="login-help hidden"></p>
   </main>
+  <script src="/branding.js"></script>
   <script src="/login.js"></script>
 </body>
 </html>

@@ -1,9 +1,22 @@
 const SESSION_KEY = "edubase.session";
 const $ = (id) => document.getElementById(id);
-// On /school/<slug> the school is named in the address; on a school's own subdomain, the host names it.
-const schoolSlug = (location.pathname.match(/^\/school\/([a-z0-9-]+)\/?$/) || [])[1] || "";
+let schoolSlug = (location.pathname.match(/^\/school\/([a-z0-9-]+)\/?$/) || [])[1] || "";
+const isDeveloperPage = !schoolSlug;
 const schoolHeaders = (slug) => (slug ? { "x-school-slug": slug } : {});
 const message = (text) => { $("loginMessage").textContent = text || ""; };
+
+if (isDeveloperPage) {
+  $("loginTabs").classList.add("hidden");
+  $("tabStaff").classList.add("hidden");
+  $("staffForm").classList.add("hidden");
+  $("keyForm").classList.remove("hidden");
+  $("loginHelp").classList.add("hidden");
+  $("keyLabel").textContent = "Developer key";
+  $("loginTitle").textContent = "Developer sign in";
+  $("brandName").textContent = "EDUBASE Developer";
+  $("brandTagline").textContent = "Platform administration";
+  $("adminKey").focus();
+}
 
 function saveSession(result) {
   // Per tab, and cleared when the tab closes. Only the short-lived session token is kept, never a password or key.
@@ -32,7 +45,9 @@ async function submit(event, url, body, failure) {
   button.disabled = true;
   message("");
   try {
-    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...schoolHeaders(schoolSlug) }, body: JSON.stringify(body) });
+    await schoolPageReady;
+    const loginUrl = isDeveloperPage ? "/api/auth/platform-key-login" : url;
+    const response = await fetch(loginUrl, { method: "POST", headers: { "Content-Type": "application/json", ...schoolHeaders(schoolSlug) }, body: JSON.stringify(body) });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(response.status === 404 ? "This address is not set up for a school." : result.error || failure);
@@ -48,14 +63,16 @@ async function submit(event, url, body, failure) {
 $("staffForm").addEventListener("submit", (event) =>
   submit(event, "/api/auth/login", { staff_code: $("staffCode").value.trim(), password: $("staffPassword").value }, "Wrong staff code or password."));
 $("keyForm").addEventListener("submit", (event) =>
-  submit(event, "/api/auth/key-login", { key: $("adminKey").value }, "That key was not recognised."));
+  submit(event, isDeveloperPage ? "/api/auth/platform-key-login" : "/api/auth/key-login", { key: $("adminKey").value }, "That key was not recognised."));
 
-// Each school's sign-in page: its own wording, logo and colours. Anything missing keeps the EDUBASE look.
+// Each school page loads only public display settings; the developer page never loads a school's branding.
 async function applySchoolPage() {
+  if (isDeveloperPage) return;
   try {
     const response = await fetch("/api/school-page", { headers: schoolHeaders(schoolSlug) });
     if (!response.ok) return;
     const page = await response.json();
+    schoolSlug = page.slug || schoolSlug;
     const title = page.title || (page.name ? `Sign in to ${page.name}` : "Sign in");
     document.title = `${title} — EDUBASE`;
     $("brandName").textContent = page.name || "EDUBASE";
@@ -74,24 +91,25 @@ async function applySchoolPage() {
       $("footerNote").textContent = page.footer_note;
       $("footerNote").classList.remove("hidden");
     }
-    const root = document.documentElement.style;
-    if (/^#[0-9a-fA-F]{6}$/.test(page.primary_color || "")) {
-      root.setProperty("--gold", page.primary_color);
-      const [r, g, b] = [1, 3, 5].map((i) => parseInt(page.primary_color.slice(i, i + 2), 16));
-      root.setProperty("--gold-soft", `rgba(${r}, ${g}, ${b}, 0.14)`);
-    }
-    if (/^#[0-9a-fA-F]{6}$/.test(page.background_color || "")) root.setProperty("--bg", page.background_color);
-  } catch {
-    // Keep the default page if the school's settings cannot be loaded.
+    window.applySchoolBranding(page);
+    const homeLink = $("schoolHomeLink");
+    homeLink.href = `/school/${encodeURIComponent(schoolSlug)}/home`;
+    homeLink.classList.remove("hidden");
+  } catch (err) {
+    message(`Could not load this school's sign-in page: ${err.message}`);
   }
 }
-applySchoolPage();
+const schoolPageReady = applySchoolPage();
 
 // Someone already signed in goes straight to their area.
 (async () => {
   let session = null;
   try { session = JSON.parse(sessionStorage.getItem(SESSION_KEY) || "null"); } catch {}
   if (!session || !session.token) return;
+  if ((session.area === "platform") !== isDeveloperPage) {
+    sessionStorage.removeItem(SESSION_KEY);
+    return;
+  }
   try {
     const response = await fetch(session.area === "platform" ? "/platform/me" : "/api/auth/me", { headers: { "x-session-token": session.token, ...schoolHeaders(session.school) } });
     if (response.ok) return window.location.replace(destination(session.area));

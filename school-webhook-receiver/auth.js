@@ -29,7 +29,7 @@ async function checkPassword(password, stored) {
 // What each role may do on top of owner/admin, who may do everything. Anything not listed is refused.
 const ALL = ["bursar", "storekeeper", "teacher"];
 const RULES = [
-  ["GET", /^\/dashboard\/school$/, ALL],
+  ["GET", /^\/dashboard\/(school|portal-page)$/, ALL],
   ["GET", /^\/dashboard\/(tickets|events|deliveries)$/, ["bursar", "storekeeper"]],
   ["POST", /^\/dashboard\/tickets\/\d+\/resend-receipt$/, ["bursar"]],
   ["POST", /^\/tickets\/[^/]+\/details$/, ["bursar"]],

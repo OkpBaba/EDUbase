@@ -27,7 +27,7 @@ let linkStyle = "path";
 // The sign-in link for a school: /school/<slug> now, or its own subdomain once SCHOOL_LINK_STYLE is set.
 function signInUrl(school) {
   const port = window.location.port ? `:${window.location.port}` : "";
-  if (school.slug === "default") return `${window.location.origin}/`;
+  if (school.slug === "default") return `${window.location.origin}/school/default`;
   if (linkStyle === "subdomain" && domain) return `${window.location.protocol}//${school.slug}.${domain}${port}/`;
   return `${window.location.origin}/school/${school.slug}`;
 }

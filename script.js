@@ -13,8 +13,11 @@ function readSession() {
 const session = readSession();
 
 function goToSignIn() {
+  const loginUrl = session && session.school
+    ? `/school/${encodeURIComponent(session.school)}`
+    : "/";
   try { sessionStorage.removeItem(SESSION_KEY); } catch {}
-  window.location.replace("/");
+  window.location.replace(loginUrl);
   return new Promise(() => {});
 }
 
@@ -1236,43 +1239,113 @@ document.querySelectorAll(".dashboard-tab").forEach((button) => {
   });
 });
 
-// Owners and admins set how their school's sign-in page looks.
-const SIGN_IN_FIELDS = ["title", "tagline", "logo_url", "primary_color", "background_color", "footer_note"];
+const PAGE_EDITOR_CONFIGS = [
+  {
+    formId: "signInForm",
+    messageId: "signInMessage",
+    endpoint: "/api/dashboard/sign-in-page",
+    fields: ["title", "tagline", "logo_url", "primary_color", "background_color", "text_color", "font_family", "footer_note"],
+    savedMessage: "Saved. Open the sign-in page to see the change.",
+  },
+  {
+    formId: "homePageForm",
+    messageId: "homePageMessage",
+    endpoint: "/api/dashboard/home-page",
+    fields: ["title", "tagline", "intro_text", "logo_url", "primary_color", "background_color", "text_color", "font_family", "footer_note"],
+    savedMessage: "Saved. Open the public homepage to see the change.",
+  },
+  {
+    formId: "portalPageForm",
+    messageId: "portalPageMessage",
+    endpoint: "/api/dashboard/portal-page",
+    fields: ["title", "tagline", "logo_url", "primary_color", "background_color", "text_color", "font_family", "footer_note"],
+    savedMessage: "Saved. Refresh the portal to see the change.",
+  },
+];
+
+const schoolPageUrl = (suffix = "") => {
+  const slug = session && session.school ? session.school : "default";
+  return `/school/${encodeURIComponent(slug)}${suffix}`;
+};
 
 async function loadSignInPage() {
-  const message = document.getElementById("signInMessage");
-  const form = document.getElementById("signInForm");
-  try {
-    const response = await adminFetch("/api/dashboard/sign-in-page");
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
-    const { settings } = body;
-    for (const field of SIGN_IN_FIELDS) form.elements[field].value = settings[field] || "";
-    message.textContent = "";
-  } catch (err) {
-    message.textContent = `Could not load the sign-in page: ${err.message}`;
-  }
-  document.getElementById("signInPreview").href = session && session.school ? `/school/${session.school}` : "/";
+  document.getElementById("signInPreview").href = schoolPageUrl();
+  document.getElementById("homePagePreview").href = schoolPageUrl("/home");
+  await Promise.all(PAGE_EDITOR_CONFIGS.map(async (config) => {
+    const message = document.getElementById(config.messageId);
+    const form = document.getElementById(config.formId);
+    try {
+      const response = await adminFetch(config.endpoint);
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+      for (const field of config.fields) form.elements[field].value = body.settings[field] ?? "";
+      message.textContent = "";
+    } catch (err) {
+      message.textContent = `Could not load: ${err.message}`;
+    }
+  }));
 }
 
-document.getElementById("signInForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const message = document.getElementById("signInMessage");
-  const body = Object.fromEntries(SIGN_IN_FIELDS.map((field) => [field, form.elements[field].value.trim()]));
-  try {
-    const response = await adminFetch("/api/dashboard/sign-in-page", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
-    message.textContent = "Saved. Open the sign-in page to see the change.";
-  } catch (err) {
-    message.textContent = `Could not save: ${err.message}`;
+for (const config of PAGE_EDITOR_CONFIGS) {
+  document.getElementById(config.formId).addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const message = document.getElementById(config.messageId);
+    const body = Object.fromEntries(config.fields.map((field) => [field, form.elements[field].value.trim()]));
+    try {
+      const response = await adminFetch(config.endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+      message.textContent = config.savedMessage;
+    } catch (err) {
+      message.textContent = `Could not save: ${err.message}`;
+    }
+  });
+}
+
+async function loadPortalBranding() {
+  const response = await adminFetch("/api/dashboard/portal-page");
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+  const settings = body.settings;
+  const title = settings.title || settings.name || "EDUBASE";
+  document.title = `${title} — EDUBASE`;
+  document.getElementById("portalTitle").textContent = title;
+  document.getElementById("portalTagline").textContent = settings.tagline || "";
+  document.getElementById("portalTagline").classList.toggle("hidden", !settings.tagline);
+  window.applySchoolBranding(settings);
+  const footer = document.getElementById("portalFooter");
+  footer.textContent = settings.footer_note || "";
+  footer.classList.toggle("hidden", !settings.footer_note);
+
+  const logo = document.getElementById("portalLogo");
+  const mark = document.getElementById("portalBrandMark");
+  if (settings.logo_url) {
+    logo.alt = title;
+    logo.src = settings.logo_url;
+    logo.onload = () => {
+      logo.classList.remove("hidden");
+      mark.classList.add("hidden");
+    };
+    logo.onerror = () => {
+      logo.classList.add("hidden");
+      mark.classList.remove("hidden");
+    };
   }
-});
+}
+
+async function loadSchoolPortal() {
+  const message = document.getElementById("receiptActionMessage");
+  try {
+    await loadPortalBranding();
+  } catch (err) {
+    message.textContent = `Could not load school branding: ${err.message}`;
+  }
+}
 
 document.getElementById("studentForm").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1428,6 +1501,7 @@ async function startDashboard() {
     return;
   }
   document.body.classList.remove("locked");
+  await loadSchoolPortal();
   loadTickets();
   loadDeliveryStatus();
   keepDashboardEventsConnected();

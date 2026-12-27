@@ -29,6 +29,12 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
       host: "127.0.0.1", port: server.address().port, method, path: route,
       headers: {
         host, ...(raw ? { "content-type": "application/json", "content-length": Buffer.byteLength(raw) } : {}),
+        ...(
+          ["/api/auth/login", "/api/auth/key-login"].includes(route) &&
+          !Object.prototype.hasOwnProperty.call(headers, "x-school-slug")
+            ? { "x-school-slug": host.split(".")[0] }
+            : {}
+        ),
         ...(key ? { "x-admin-key": key } : {}), ...(token ? { "x-session-token": token } : {}), ...headers,
       },
     }, (res) => {
@@ -48,6 +54,8 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     const beta = await call(B, "POST", "/platform/schools", { ...platform, body: { slug: "beta", name: "Beta", webhook_secret: "beta-secret" } });
     assert.equal(alpha.status, 201);
     assert.equal(beta.status, 201);
+    assert.equal((await call(A, "GET", "/", {})).status, 302, "a school subdomain root goes to that school's sign-in page");
+    assert.equal((await call("127.0.0.1", "GET", "/", {})).status, 200, "the local root remains the developer sign-in page");
     const owner = { key: alpha.admin_key };
     assert.equal((await call(B, "GET", "/api/dashboard/students", owner)).status, 403, "one school's key on another");
 
@@ -196,13 +204,18 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
       assert.equal(before.status, 200);
       assert.equal(before.name, "Alpha");
       assert.equal(before.primary_color, "#d4af37", "default colour");
+      assert.equal(
+        (await call("127.0.0.1", "GET", "/api/school-page", { headers: { "x-school-slug": "alpha" } })).name,
+        "Alpha",
+        "path-based school links resolve branding from their explicit slug"
+      );
       const saved = await call(A, "POST", "/api/dashboard/sign-in-page", { ...owner, body: { title: "Alpha Portal", tagline: "Welcome, parents and staff", logo_url: "https://alpha.example.org/logo.png", primary_color: "#00aa55", background_color: "#101820", footer_note: "Call the bursar on 0800 000" } });
       assert.equal(saved.status, 200);
       assert.equal(saved.settings.primary_color, "#00aa55");
       const after = await pageOf(A);
       assert.equal(after.title, "Alpha Portal");
       assert.equal(after.logo_url, "https://alpha.example.org/logo.png");
-      assert.deepEqual(Object.keys(after).filter((k) => k !== "status").sort(), ["background_color", "footer_note", "logo_url", "name", "primary_color", "tagline", "title"], "nothing secret is shared");
+      assert.deepEqual(Object.keys(after).filter((k) => k !== "status").sort(), ["background_color", "font_family", "footer_note", "logo_url", "name", "primary_color", "slug", "tagline", "text_color", "title"], "nothing secret is shared");
       const other = await pageOf(B);
       assert.equal(other.name, "Beta");
       assert.equal(other.title, "", "another school's page is untouched");
@@ -224,9 +237,44 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
       assert.equal((await call(A, "POST", "/api/dashboard/sign-in-page", { token: tokens.admin.token, body: { title: "Alpha Portal" } })).status, 200, "admin can edit");
     }
 
+    // Public home and signed-in portal branding are school-specific and editable by owners/admins.
+    {
+      const publicHome = () => call("127.0.0.1", "GET", "/api/school-home", { headers: { "x-school-slug": "alpha" } });
+      const initialHome = await publicHome();
+      assert.equal(initialHome.name, "Alpha");
+      assert.equal(initialHome.intro_text, "");
+      const home = await call(A, "POST", "/api/dashboard/home-page", {
+        ...owner,
+        body: {
+          title: "Welcome to Alpha",
+          tagline: "Learning together",
+          intro_text: "Families: school opens at 8am.",
+          font_family: "georgia",
+          primary_color: "#123456",
+          background_color: "#f0f0f0",
+          text_color: "#111111",
+        },
+      });
+      assert.equal(home.status, 200);
+      assert.equal((await publicHome()).intro_text, "Families: school opens at 8am.");
+      assert.equal((await call(A, "GET", "/api/dashboard/home-page", owner)).settings.font_family, "georgia");
+
+      const portal = await call(A, "POST", "/api/dashboard/portal-page", {
+        ...owner,
+        body: { title: "Alpha School Portal", tagline: "Your school dashboard", font_family: "verdana" },
+      });
+      assert.equal(portal.status, 200);
+      assert.equal((await call(A, "GET", "/api/dashboard/portal-page", owner)).settings.title, "Alpha School Portal");
+      assert.equal((await call(A, "POST", "/api/dashboard/home-page", { token: tokens.teacher.token, body: { title: "Hacked" } })).status, 403);
+      assert.equal((await call(A, "POST", "/api/dashboard/portal-page", { token: tokens.bursar.token, body: { title: "Hacked" } })).status, 403);
+      assert.equal((await call(B, "GET", "/api/school-home", {})).title, "");
+      assert.equal((await call(A, "GET", "/school/beta/home", {})).status, 200);
+    }
+
     // Path links: /school/<slug> names the school. Credentials are still checked against that school only.
     {
       assert.equal((await call(A, "GET", "/school/beta", {})).status, 200, "beta's sign-in page");
+      assert.equal((await call(A, "GET", "/school/beta/home", {})).status, 200, "beta's public home page");
       assert.equal((await call(A, "GET", "/school/Not_Valid", {})).status, 404, "bad slug");
       const bOwner = await call(B, "POST", "/api/dashboard/staff", { key: beta.admin_key, body: { staff_code: "BOWN", first_name: "Bea", last_name: "Owner", role: "owner" } });
       assert.equal(bOwner.status, 201);
@@ -246,9 +294,10 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
 
     // Sign-in by key: developer, school owner, and the separation between them.
     const keyLogin = (host, key) => call(host, "POST", "/api/auth/key-login", { body: { key } });
-    const dev = await keyLogin(A, "platform-key");
+    const dev = await call(A, "POST", "/api/auth/platform-key-login", { body: { key: "platform-key" } });
     assert.equal(dev.status, 200);
     assert.equal(dev.area, "platform");
+    assert.equal((await keyLogin(A, "platform-key")).status, 403, "developer key is rejected on school sign-in");
     assert.equal((await call(A, "GET", "/platform/schools", { token: dev.token })).status, 200);
     assert.equal((await call(A, "GET", "/platform/me", { token: dev.token })).status, 200);
     assert.equal((await call(A, "GET", "/api/dashboard/students", { token: dev.token })).status, 403, "developer session is not a school session");

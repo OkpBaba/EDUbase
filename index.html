@@ -9,10 +9,11 @@
 <body class="locked">
   <header class="topbar no-print">
     <div class="brand">
-      <span class="brand-mark">EB</span>
+      <img id="portalLogo" class="brand-logo hidden" alt="" />
+      <span id="portalBrandMark" class="brand-mark">EB</span>
       <div>
-        <h1>EDUBASE</h1>
-        <p>Immutable Payment Ledger &amp; Store Issuance</p>
+        <h1 id="portalTitle">EDUBASE</h1>
+        <p id="portalTagline">Immutable Payment Ledger &amp; Store Issuance</p>
       </div>
     </div>
     <div class="actions">
@@ -29,7 +30,7 @@
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="studentsView">Students</button>
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="staffView">Staff</button>
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="academicsView">Academics</button>
-      <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="signInView">Sign-in page</button>
+      <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="signInView">Pages &amp; branding</button>
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="ledgerView">Ledger &amp; Store</button>
       <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="reportsView">Overview / Reports</button>
     </nav>
@@ -311,21 +312,84 @@
 
     <section id="signInView" class="dashboard-view hidden" role="tabpanel" data-roles="owner admin">
       <section class="panel">
-        <h2>Sign-in page</h2>
-        <p class="modal-sub">This is the page your staff see at your school's address. Change the wording, logo and colours to suit your school.</p>
+        <h2>School sign-in page</h2>
+        <p class="modal-sub">Customize the page staff and owners use to sign in to your school.</p>
         <form id="signInForm" class="profile-form">
-          <label>Page title (optional)<input name="title" maxlength="80" placeholder="e.g. Greenfield Portal" /></label>
+          <label>Page title (optional)<input name="title" maxlength="80" placeholder="e.g. Greenfield sign in" /></label>
           <label>Tagline<input name="tagline" maxlength="160" /></label>
           <label>Logo address (optional, https://)<input name="logo_url" maxlength="500" placeholder="https://your-school.org/logo.png" /></label>
           <label>Main colour<input name="primary_color" type="color" value="#d4af37" /></label>
           <label>Background colour<input name="background_color" type="color" value="#0c0d10" /></label>
+          <label>Text colour<input name="text_color" type="color" value="#f3f4f6" /></label>
+          <label>Font
+            <select name="font_family">
+              <option value="system">System</option>
+              <option value="arial">Arial</option>
+              <option value="georgia">Georgia</option>
+              <option value="verdana">Verdana</option>
+            </select>
+          </label>
           <label>Footer note (optional)<input name="footer_note" maxlength="200" placeholder="e.g. Call the bursar on 0800 000 000 for help" /></label>
           <div class="action-group">
             <button type="submit">Save sign-in page</button>
-            <a id="signInPreview" class="button secondary" target="_blank" rel="noopener" href="/">Open sign-in page</a>
+            <a id="signInPreview" class="button secondary" target="_blank" rel="noopener" href="/">Preview sign-in page</a>
           </div>
         </form>
         <p id="signInMessage" class="profile-message" aria-live="polite"></p>
+      </section>
+
+      <section class="panel">
+        <h2>Public school homepage</h2>
+        <p class="modal-sub">This page is visible to visitors before they sign in. It includes a link to your school's sign-in page.</p>
+        <form id="homePageForm" class="profile-form">
+          <label>Page title (optional)<input name="title" maxlength="80" placeholder="Defaults to the school name" /></label>
+          <label>Tagline<input name="tagline" maxlength="160" /></label>
+          <label>Welcome message<textarea name="intro_text" maxlength="2000" placeholder="Tell families what they need to know about your school"></textarea></label>
+          <label>Logo address (optional, https://)<input name="logo_url" maxlength="500" placeholder="https://your-school.org/logo.png" /></label>
+          <label>Main colour<input name="primary_color" type="color" value="#d4af37" /></label>
+          <label>Background colour<input name="background_color" type="color" value="#0c0d10" /></label>
+          <label>Text colour<input name="text_color" type="color" value="#f3f4f6" /></label>
+          <label>Font
+            <select name="font_family">
+              <option value="system">System</option>
+              <option value="arial">Arial</option>
+              <option value="georgia">Georgia</option>
+              <option value="verdana">Verdana</option>
+            </select>
+          </label>
+          <label>Footer note (optional)<input name="footer_note" maxlength="200" /></label>
+          <div class="action-group">
+            <button type="submit">Save public homepage</button>
+            <a id="homePagePreview" class="button secondary" target="_blank" rel="noopener" href="/">Preview homepage</a>
+          </div>
+        </form>
+        <p id="homePageMessage" class="profile-message" aria-live="polite"></p>
+      </section>
+
+      <section class="panel">
+        <h2>Signed-in school portal</h2>
+        <p class="modal-sub">Customize the dashboard staff and owners see after signing in.</p>
+        <form id="portalPageForm" class="profile-form">
+          <label>Page title (optional)<input name="title" maxlength="80" placeholder="Defaults to the school name" /></label>
+          <label>Tagline<input name="tagline" maxlength="160" /></label>
+          <label>Logo address (optional, https://)<input name="logo_url" maxlength="500" placeholder="https://your-school.org/logo.png" /></label>
+          <label>Main colour<input name="primary_color" type="color" value="#d4af37" /></label>
+          <label>Background colour<input name="background_color" type="color" value="#0c0d10" /></label>
+          <label>Text colour<input name="text_color" type="color" value="#f3f4f6" /></label>
+          <label>Font
+            <select name="font_family">
+              <option value="system">System</option>
+              <option value="arial">Arial</option>
+              <option value="georgia">Georgia</option>
+              <option value="verdana">Verdana</option>
+            </select>
+          </label>
+          <label>Footer note (optional)<input name="footer_note" maxlength="200" /></label>
+          <div class="action-group">
+            <button type="submit">Save school portal</button>
+          </div>
+        </form>
+        <p id="portalPageMessage" class="profile-message" aria-live="polite"></p>
       </section>
     </section>
 
@@ -453,6 +517,8 @@
     </section>
   </main>
 
+  <footer id="portalFooter" class="portal-footer hidden"></footer>
+
   <!-- Receipt Details Modal -->
   <div id="receiptModal" class="modal hidden no-print">
     <div class="modal-card modal-wide">
@@ -559,6 +625,7 @@
     </div>
   </section>
 
+  <script src="branding.js"></script>
   <script src="script.js"></script>
 </body>
 </html>
