@@ -41,10 +41,12 @@ set `TENANT_BASE_DOMAIN` (with a wildcard DNS record pointing at Render) and `SC
 links change to `https://<slug>.<your domain>`. The `/school/<slug>` links keep working either way.
 
 ### School pages and branding
-Owners and admins can customize the school's sign-in page, public homepage, and signed-in portal from **Pages & branding**
-in the dashboard. Each page supports a title, tagline, logo, main/background/text colours, a built-in font choice, and
-footer note. The public homepage also has a welcome message. Logos must use a full `https://` address. Only display
-settings are public; keys and secrets are never included in page responses.
+Choose a section from the dashboard's **Menu**. Related sections are grouped, and each menu item has a short description.
+Only the selected section is shown; choose **Back to menu** when you are done. Owners and admins can customize the school's
+sign-in page, public homepage, and signed-in portal from **Menu > Administration > School pages & branding**. Each page
+supports a title, tagline, logo, main/background/text colours, a built-in font choice, and footer note. The public homepage
+also has a welcome message. Logos must use a full `https://` address. Only display settings are public; keys and secrets are
+never included in page responses.
 
 Teachers see their assigned classes and can choose a school term to enter scores and student evaluations. Scores receive
 an automatic grade and suggested comment using the WAEC scale by default; owners and admins can configure custom grade
@@ -56,7 +58,7 @@ Sessions last 12 hours and end on sign out. A new school admin key signs out any
 | Role | Can use |
 |---|---|
 | owner, admin | Everything (only an owner can manage owners) |
-| bursar | Payments, receipts, students, ledger, reports |
+| bursar | Payments, receipts, students, ledger |
 | storekeeper | Payments (view), store issuance |
 | teacher | Assessments, scores, question bank |
 

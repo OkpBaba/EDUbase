@@ -28,6 +28,40 @@ const ROLE_TABS = {
   teacher: ["academicsView"],
 };
 
+function returnToMenu() {
+  document.querySelectorAll(".dashboard-view").forEach((view) => view.classList.add("hidden"));
+  document.getElementById("menuHome").classList.remove("hidden");
+  document.querySelectorAll(".dashboard-tab").forEach((tab) => {
+    tab.classList.remove("active");
+    tab.setAttribute("aria-selected", "false");
+  });
+  document.querySelector(".dashboard-menu").open = false;
+  document.getElementById("returnToMenuBtn").classList.add("hidden");
+  document.getElementById("searchInput").classList.add("hidden");
+  document.getElementById("refreshBtn").classList.add("hidden");
+  document.getElementById("menuHomeTitle").focus();
+}
+
+function openDashboardView(button) {
+  const viewId = button.dataset.view;
+  document.getElementById("menuHome").classList.add("hidden");
+  document.querySelectorAll(".dashboard-view").forEach((view) => {
+    view.classList.toggle("hidden", view.id !== viewId);
+  });
+  document.querySelectorAll(".dashboard-tab").forEach((tab) => {
+    const selected = tab === button;
+    tab.classList.toggle("active", selected);
+    tab.setAttribute("aria-selected", String(selected));
+  });
+  document.querySelector(".dashboard-menu").open = false;
+  document.getElementById("returnToMenuBtn").classList.remove("hidden");
+  document.getElementById("searchInput").classList.toggle("hidden", viewId !== "paymentsView");
+  document.getElementById("refreshBtn").classList.toggle("hidden", viewId !== "paymentsView");
+  const view = document.getElementById(viewId);
+  view.setAttribute("tabindex", "-1");
+  view.focus();
+}
+
 function applyRole(actor) {
   currentRole = actor.role;
   document.body.dataset.role = actor.role;
@@ -39,8 +73,12 @@ function applyRole(actor) {
   document.querySelectorAll("[data-roles]").forEach((node) => {
     node.classList.toggle("hidden", !node.dataset.roles.split(" ").includes(actor.role));
   });
-  if (actor.role === "teacher") document.querySelector('[data-view="academicsView"]').click();
+  document.querySelectorAll(".menu-category").forEach((category) => {
+    category.classList.toggle("hidden", !category.querySelector(".dashboard-tab:not(.hidden)"));
+  });
 }
+
+document.getElementById("returnToMenuBtn").addEventListener("click", returnToMenu);
 
 document.getElementById("signOutBtn").addEventListener("click", async () => {
   if (session) await fetch("/api/auth/logout", { method: "POST", headers: { "x-session-token": session.token } }).catch(() => {});
@@ -1425,15 +1463,7 @@ document.getElementById("resultsForm").addEventListener("submit", async (event) 
 
 document.querySelectorAll(".dashboard-tab").forEach((button) => {
   button.addEventListener("click", async () => {
-    document.querySelectorAll(".dashboard-tab").forEach((tab) => {
-      const selected = tab === button;
-      tab.classList.toggle("active", selected);
-      tab.setAttribute("aria-selected", String(selected));
-    });
-    document.querySelectorAll(".dashboard-view").forEach((view) => {
-      view.classList.toggle("hidden", view.id !== button.dataset.view);
-    });
-    document.querySelector(".dashboard-menu").open = false;
+    openDashboardView(button);
     if (button.dataset.view === "studentsView") {
       await Promise.all([loadClasses(), loadStudents()]);
     } else if (button.dataset.view === "staffView") {

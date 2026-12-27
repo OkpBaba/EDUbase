@@ -17,10 +17,11 @@
       </div>
     </div>
     <div class="actions">
-      <input id="searchInput" type="search" placeholder="Search reference or payer..." />
+      <button id="returnToMenuBtn" class="secondary hidden" type="button">Back to menu</button>
+      <input id="searchInput" class="hidden" type="search" placeholder="Search reference or payer..." />
       <span id="actorBadge" class="badge"></span>
       <button id="signOutBtn" class="secondary" type="button">Sign out</button>
-      <button id="refreshBtn" type="button">Refresh</button>
+      <button id="refreshBtn" class="hidden" type="button">Refresh</button>
     </div>
   </header>
 
@@ -28,17 +29,55 @@
     <details class="dashboard-menu">
       <summary>Menu</summary>
       <nav class="dashboard-menu-items" role="tablist" aria-label="Dashboard sections">
-        <button type="button" class="dashboard-tab active" role="tab" aria-selected="true" data-view="paymentsView">Payments</button>
-        <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="studentsView">Students</button>
-        <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="staffView" data-roles="owner admin">Staff</button>
-        <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="academicsView">Teacher &amp; academics</button>
-        <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="signInView" data-roles="owner admin">School pages &amp; branding</button>
-        <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="ledgerView">Ledger &amp; Store</button>
-        <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="reportsView" data-roles="owner admin">Reports</button>
+        <div class="menu-category" role="group" aria-label="School">
+          <p class="menu-group-label">School</p>
+          <button id="studentsMenuItem" type="button" class="dashboard-tab" role="tab" aria-selected="false" aria-controls="studentsView" data-view="studentsView">
+            <span class="menu-item-icon" aria-hidden="true">STU</span>
+            <span class="menu-item-copy"><span>Students</span><small>Manage student profiles and classes</small></span>
+          </button>
+          <button id="staffMenuItem" type="button" class="dashboard-tab" role="tab" aria-selected="false" aria-controls="staffView" data-view="staffView" data-roles="owner admin">
+            <span class="menu-item-icon" aria-hidden="true">STF</span>
+            <span class="menu-item-copy"><span>Staff</span><small>Create staff and assign classes</small></span>
+          </button>
+        </div>
+        <div class="menu-category" role="group" aria-label="Teaching">
+          <p class="menu-group-label">Teaching</p>
+          <button id="academicsMenuItem" type="button" class="dashboard-tab" role="tab" aria-selected="false" aria-controls="academicsView" data-view="academicsView">
+            <span class="menu-item-icon" aria-hidden="true">ACA</span>
+            <span class="menu-item-copy"><span>Teacher &amp; academics</span><small>Terms, scores, and grading</small></span>
+          </button>
+        </div>
+        <div class="menu-category" role="group" aria-label="Finance">
+          <p class="menu-group-label">Finance</p>
+          <button id="paymentsMenuItem" type="button" class="dashboard-tab" role="tab" aria-selected="false" aria-controls="paymentsView" data-view="paymentsView">
+            <span class="menu-item-icon" aria-hidden="true">PAY</span>
+            <span class="menu-item-copy"><span>Payments</span><small>View payment tickets and receipts</small></span>
+          </button>
+          <button id="ledgerMenuItem" type="button" class="dashboard-tab" role="tab" aria-selected="false" aria-controls="ledgerView" data-view="ledgerView">
+            <span class="menu-item-icon" aria-hidden="true">LED</span>
+            <span class="menu-item-copy"><span>Ledger &amp; Store</span><small>Manage ledger lines and store issues</small></span>
+          </button>
+        </div>
+        <div class="menu-category" role="group" aria-label="Administration">
+          <p class="menu-group-label">Administration</p>
+          <button id="reportsMenuItem" type="button" class="dashboard-tab" role="tab" aria-selected="false" aria-controls="reportsView" data-view="reportsView" data-roles="owner admin">
+            <span class="menu-item-icon" aria-hidden="true">REP</span>
+            <span class="menu-item-copy"><span>Reports</span><small>View and export school reports</small></span>
+          </button>
+          <button id="schoolPagesMenuItem" type="button" class="dashboard-tab" role="tab" aria-selected="false" aria-controls="signInView" data-view="signInView" data-roles="owner admin">
+            <span class="menu-item-icon" aria-hidden="true">WEB</span>
+            <span class="menu-item-copy"><span>School pages &amp; branding</span><small>Customize sign-in, homepage, and portal</small></span>
+          </button>
+        </div>
       </nav>
     </details>
 
-    <div id="paymentsView" class="dashboard-view">
+    <section id="menuHome" class="dashboard-view menu-home" aria-labelledby="menuHomeTitle">
+      <h2 id="menuHomeTitle" tabindex="-1">What would you like to do?</h2>
+      <p>Open the menu above and choose a section. When you are finished, use <strong>Back to menu</strong> to return here.</p>
+    </section>
+
+    <div id="paymentsView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="paymentsMenuItem">
       <section class="kpis">
         <article class="card">
           <span>Total Confirmed Payments</span>
@@ -85,7 +124,7 @@
       </section>
     </div>
 
-    <section id="studentsView" class="dashboard-view hidden" role="tabpanel">
+    <section id="studentsView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="studentsMenuItem">
       <section class="panel">
         <div class="panel-head profile-head">
           <h2>Student Profiles</h2>
@@ -123,7 +162,7 @@
       <section id="studentHistory" class="panel hidden" aria-live="polite"></section>
     </section>
 
-    <section id="staffView" class="dashboard-view hidden" role="tabpanel" data-roles="owner admin">
+    <section id="staffView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="staffMenuItem" data-roles="owner admin">
       <section class="panel">
         <div class="panel-head profile-head">
           <h2>Staff Profiles</h2>
@@ -184,7 +223,7 @@
       </section>
     </section>
 
-    <section id="academicsView" class="dashboard-view hidden" role="tabpanel">
+    <section id="academicsView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="academicsMenuItem">
       <p id="academicsLoadMessage" class="profile-message" aria-live="polite"></p>
       <section class="panel" id="teacherDashboardPanel" data-roles="teacher">
         <h2>Teacher dashboard</h2>
@@ -353,7 +392,7 @@
       </section>
     </section>
 
-    <section id="signInView" class="dashboard-view hidden" role="tabpanel" data-roles="owner admin">
+    <section id="signInView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="schoolPagesMenuItem" data-roles="owner admin">
       <section class="panel">
         <h2>School sign-in page</h2>
         <p class="modal-sub">Customize the page staff and owners use to sign in to your school.</p>
@@ -436,7 +475,7 @@
       </section>
     </section>
 
-    <section id="ledgerView" class="dashboard-view hidden" role="tabpanel">
+    <section id="ledgerView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="ledgerMenuItem">
       <section class="panel" data-roles="owner admin bursar">
         <h2>Record what a payment was for</h2>
         <p class="modal-sub">Ledger lines are permanent. Check them before saving.</p>
@@ -460,7 +499,7 @@
       </section>
     </section>
 
-    <section id="reportsView" class="dashboard-view hidden" role="tabpanel" data-roles="owner admin">
+    <section id="reportsView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="reportsMenuItem" data-roles="owner admin">
       <section class="panel">
         <div class="panel-head report-head">
           <div>
