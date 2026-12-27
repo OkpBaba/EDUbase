@@ -34,6 +34,7 @@ Only the developer key can add a school. On `/platform`:
    Replacing a password signs that person out.
 School owners and admins can also add staff and reset passwords from their own **Staff** tab.
 Passwords are stored scrambled and cannot be looked up later, so write down the ones you choose. Staff codes ignore capital letters.
+Classes are school-defined: create the class names and levels your school uses, then select one or more classes when adding a teacher. Subject-specific assignments can be added afterward.
 Each school has its own sign-in link, `/school/<slug>` (for example `/school/riverside`). The developer area shows the
 sign-in link when a school is created and both its sign-in and public homepage links on the school's page. Once you have your own domain,
 set `TENANT_BASE_DOMAIN` (with a wildcard DNS record pointing at Render) and `SCHOOL_LINK_STYLE=subdomain`, and the
@@ -44,6 +45,11 @@ Owners and admins can customize the school's sign-in page, public homepage, and 
 in the dashboard. Each page supports a title, tagline, logo, main/background/text colours, a built-in font choice, and
 footer note. The public homepage also has a welcome message. Logos must use a full `https://` address. Only display
 settings are public; keys and secrets are never included in page responses.
+
+Teachers see their assigned classes and can choose a school term to enter scores and student evaluations. Scores receive
+an automatic grade and suggested comment using the WAEC scale by default; owners and admins can configure custom grade
+bands and comments, and teachers can review or override the grade and comment. Only owners and admins can view, export,
+or print school reports.
 
 Sessions last 12 hours and end on sign out. A new school admin key signs out anyone using the old one.
 

@@ -5,6 +5,7 @@ const { test } = require("node:test");
 const { Pool } = require("pg");
 
 const originalQuery = Pool.prototype.query;
+const originalConnect = Pool.prototype.connect;
 const originalDatabaseUrl = process.env.DATABASE_URL;
 const originalAdminKey = process.env.ADMIN_API_KEY;
 process.env.DATABASE_URL = "postgres://test:test@127.0.0.1:5432/edubase_test";
@@ -19,8 +20,12 @@ const storeIssuances = [{ id: 31, student_id: 1, item_name: "Uniform", issued_qu
 
 function fakeQuery(sql, values = []) {
   const query = sql.replace(/\s+/g, " ").trim();
+  if (["BEGIN", "COMMIT", "ROLLBACK"].includes(query)) return Promise.resolve({ rows: [] });
   if (query.startsWith("SELECT id, name, level, section, created_at FROM classes")) {
     return Promise.resolve({ rows: [...classes] });
+  }
+  if (query.startsWith("SELECT id FROM classes WHERE school_id")) {
+    return Promise.resolve({ rows: classes.filter((item) => values[1].includes(item.id)) });
   }
   if (query.startsWith("INSERT INTO classes")) {
     const row = { id: classes.length + 1, name: values[0], level: values[1], section: values[2], created_at: new Date().toISOString() };
@@ -86,6 +91,9 @@ function fakeQuery(sql, values = []) {
   if (query.startsWith("SELECT 1 FROM staff WHERE school_id")) {
     return Promise.resolve({ rows: staff.filter((person) => person.staff_code.toLowerCase() === String(values[1]).toLowerCase()) });
   }
+  if (query.startsWith("INSERT INTO teaching_assignments")) {
+    return Promise.resolve({ rows: [] });
+  }
   if (query.startsWith("INSERT INTO staff")) {
     if (staff.some((person) => person.staff_code === values[0])) {
       return Promise.reject(Object.assign(new Error("duplicate"), { code: "23505" }));
@@ -121,6 +129,7 @@ function fakeQuery(sql, values = []) {
 }
 
 Pool.prototype.query = fakeQuery;
+Pool.prototype.connect = async () => ({ query: fakeQuery, release() {} });
 
 test("admin profile routes create and validate classes, students, and staff", async (t) => {
   const server = await new Promise((resolve) => {
@@ -206,10 +215,16 @@ test("admin profile routes create and validate classes, students, and staff", as
     assert.equal(invalidStaffRole.response.status, 400);
     const createdStaff = await request("/staff", {
       method: "POST",
-      body: { staff_code: "ST-1", first_name: "Tola", last_name: "Ade", role: "teacher" },
+      body: { staff_code: "ST-1", first_name: "Tola", last_name: "Ade", role: "teacher", class_ids: [1] },
     });
     assert.equal(createdStaff.response.status, 201);
     assert.equal(createdStaff.data.staff.status, "active");
+    assert.equal(createdStaff.data.assigned_class_count, 1);
+    const invalidClassAssignment = await request("/staff", {
+      method: "POST",
+      body: { staff_code: "ST-2", first_name: "Mina", last_name: "Ade", role: "teacher", class_ids: [999] },
+    });
+    assert.equal(invalidClassAssignment.response.status, 400);
 
     const invalidStaffPatch = await request("/staff", {
       method: "PATCH",
@@ -227,6 +242,7 @@ test("admin profile routes create and validate classes, students, and staff", as
       server.close((error) => (error ? reject(error) : resolve()));
     });
     Pool.prototype.query = originalQuery;
+    Pool.prototype.connect = originalConnect;
     if (originalDatabaseUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = originalDatabaseUrl;
     if (originalAdminKey === undefined) delete process.env.ADMIN_API_KEY;

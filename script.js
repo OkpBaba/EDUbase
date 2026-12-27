@@ -23,7 +23,7 @@ function goToSignIn() {
 
 // The server enforces permissions; this only hides what a role cannot use.
 const ROLE_TABS = {
-  bursar: ["paymentsView", "studentsView", "ledgerView", "reportsView"],
+  bursar: ["paymentsView", "studentsView", "ledgerView"],
   storekeeper: ["paymentsView", "ledgerView"],
   teacher: ["academicsView"],
 };
@@ -500,7 +500,18 @@ async function loadStudentDetails(id) {
 async function loadStaff() {
   const message = document.getElementById("staffMessage");
   try {
-    const data = await profileFetch("/api/dashboard/staff");
+    const [data, classData] = await Promise.all([
+      profileFetch("/api/dashboard/staff"),
+      profileFetch("/api/dashboard/classes"),
+    ]);
+    const classSelect = document.getElementById("teacherClassAssignments");
+    const selectedClassIds = new Set([...classSelect.selectedOptions].map((option) => option.value));
+    classSelect.replaceChildren();
+    for (const schoolClass of classData.classes || []) {
+      const option = new Option(classLabel(schoolClass), String(schoolClass.id));
+      option.selected = selectedClassIds.has(option.value);
+      classSelect.add(option);
+    }
     const query = document.getElementById("staffSearch").value.trim().toLowerCase();
     const filtered = (data.staff || []).filter((person) =>
       `${person.staff_code} ${person.first_name} ${person.last_name} ${person.role} ${person.email || ""} ${person.phone || ""}`
@@ -703,6 +714,7 @@ document.getElementById("ledgerForm").addEventListener("submit", async (event) =
 
 const classLabel = (item) => `${item.level} ${item.name}${item.section ? ` ${item.section}` : ""}`;
 let myAssignments = { unrestricted: true, assignments: [], traits: {} };
+let editingScoreId = null;
 let academicData = {
   classes: [],
   sessions: [],
@@ -712,6 +724,7 @@ let academicData = {
   assessments: [],
   scores: [],
   questions: [],
+  gradingScale: null,
 };
 
 function populateAcademicSelect(id, rows, labelFor, placeholder, optional = false) {
@@ -721,6 +734,33 @@ function populateAcademicSelect(id, rows, labelFor, placeholder, optional = fals
   for (const row of rows) select.add(new Option(labelFor(row), String(row.id)));
   if ([...select.options].some((option) => option.value === selected)) select.value = selected;
   if (optional) select.required = false;
+}
+
+function editScore(score) {
+  if (!score) return;
+  editingScoreId = score.id;
+  document.getElementById("scoreAssessment").value = String(score.assessment_id);
+  document.getElementById("scoreAssessment").disabled = true;
+  document.getElementById("scoreAssessment").dispatchEvent(new Event("change"));
+  document.getElementById("scoreStudent").value = String(score.student_id);
+  document.getElementById("scoreStudent").disabled = true;
+  document.getElementById("scoreForm").elements.score.value = score.score;
+  document.getElementById("scoreGrade").value = score.grade_override || "";
+  document.getElementById("scoreRemark").value = score.remark || score.suggested_comment || "";
+  updateScoreSuggestion();
+  document.getElementById("saveScoreButton").textContent = "Save score and evaluation";
+  document.getElementById("cancelScoreEdit").classList.remove("hidden");
+  document.getElementById("scoreForm").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function clearScoreEdit() {
+  editingScoreId = null;
+  document.getElementById("scoreForm").reset();
+  document.getElementById("scoreAssessment").disabled = false;
+  document.getElementById("scoreStudent").disabled = false;
+  document.getElementById("saveScoreButton").textContent = "Save score and evaluation";
+  document.getElementById("cancelScoreEdit").classList.add("hidden");
+  document.getElementById("scoreSuggestion").textContent = "";
 }
 
 function renderAcademicLists() {
@@ -750,17 +790,31 @@ function renderAcademicLists() {
     ],
     "No assessments found."
   );
-  document.getElementById("scoresBody").innerHTML = rows(
-    academicData.scores,
-    [
-      (item) => `${item.first_name} ${item.last_name} (${item.admission_number})`,
-      (item) => item.assessment_title,
-      (item) => item.score,
-      (item) => item.max_score,
-      (item) => item.remark || "—",
-    ],
-    "No scores found."
+  const selectedTerm = document.getElementById("academicTermFilter").value;
+  const scoreRows = academicData.scores.filter((item) =>
+    !selectedTerm || String(item.session_id) === selectedTerm
   );
+  const scoreBody = document.getElementById("scoresBody");
+  scoreBody.innerHTML = scoreRows.length
+    ? scoreRows.map((item) => `<tr>
+        <td>${escapeHtml(`${item.first_name} ${item.last_name} (${item.admission_number})`)}</td>
+        <td>${escapeHtml(`${item.assessment_title} · ${item.session_name || ""} ${item.term || ""}`)}</td>
+        <td>${escapeHtml(item.score)} / ${escapeHtml(item.max_score)}</td>
+        <td>${escapeHtml(item.grade || "—")}</td>
+        <td>${escapeHtml(item.remark || item.suggested_comment || "—")}</td>
+        <td><button type="button" class="secondary small" data-edit-score="${escapeHtml(item.id)}">Review / edit</button></td>
+      </tr>`).join("")
+    : `<tr><td colspan="6" class="muted">No scores found for this term.</td></tr>`;
+  scoreBody.querySelectorAll("button[data-edit-score]").forEach((button) => {
+    button.addEventListener("click", () => editScore(scoreRows.find((item) => String(item.id) === button.dataset.editScore)));
+  });
+  document.getElementById("teacherClassCount").textContent = String(
+    new Set((myAssignments.assignments || []).map((item) => item.class_id)).size
+  );
+  document.getElementById("teacherAssessmentCount").textContent = String(academicData.assessments.filter((item) =>
+    !selectedTerm || String(item.session_id) === selectedTerm
+  ).length);
+  document.getElementById("teacherScoreCount").textContent = String(scoreRows.length);
   document.getElementById("questionsBody").innerHTML = rows(
     academicData.questions,
     [
@@ -814,6 +868,10 @@ function refreshSkillsSelects() {
     : academicData.classes.filter((c) => myAssignments.assignments.some((a) => a.subject_id === null && String(a.class_id) === String(c.id)));
   populateAcademicSelect("skillsClass", classes, classLabel, classes.length ? "Select class" : "No class assigned as class teacher");
   populateAcademicSelect("skillsSession", academicData.sessions, (item) => `${item.session_name} — ${item.term}`, "Select session");
+  const selectedTerm = document.getElementById("academicTermFilter").value;
+  if (selectedTerm && [...document.getElementById("skillsSession").options].some((option) => option.value === selectedTerm)) {
+    document.getElementById("skillsSession").value = selectedTerm;
+  }
   const classId = document.getElementById("skillsClass").value;
   populateAcademicSelect("skillsStudent",
     academicData.students.filter((st) => classId && String(st.current_class_id) === classId),
@@ -884,13 +942,38 @@ document.getElementById("skillsForm").addEventListener("submit", async (event) =
 });
 
 function refreshAcademicSelects() {
+  const termFilter = document.getElementById("academicTermFilter");
+  const previousTerm = termFilter.value;
+  termFilter.replaceChildren();
+  termFilter.required = currentRole === "teacher";
+  if (currentRole !== "teacher") termFilter.add(new Option("All terms", ""));
+  for (const academicSession of academicData.sessions) {
+    termFilter.add(new Option(`${academicSession.session_name} — ${academicSession.term}`, String(academicSession.id)));
+  }
+  const hasPrevious = [...termFilter.options].some((option) => option.value === previousTerm);
+  if (hasPrevious) termFilter.value = previousTerm;
+  else if (currentRole === "teacher") {
+    const active = academicData.sessions.find((item) => item.is_current) || academicData.sessions[0];
+    termFilter.value = active ? String(active.id) : "";
+  }
+  const selectedTerm = termFilter.value;
   populateAcademicSelect("assessmentClass", academicData.classes, (item) => `${item.level} ${item.name}${item.section ? ` ${item.section}` : ""}`, "Select class");
   populateAcademicSelect("questionClass", academicData.classes, (item) => `${item.level} ${item.name}${item.section ? ` ${item.section}` : ""}`, "Select class");
   populateAcademicSelect("assessmentSubject", academicData.subjects, (item) => `${item.name} (${item.code})`, "Select subject");
   populateAcademicSelect("questionSubject", academicData.subjects, (item) => `${item.name} (${item.code})`, "Select subject");
   populateAcademicSelect("assessmentSession", academicData.sessions, (item) => `${item.session_name} — ${item.term}`, "Select session");
   populateAcademicSelect("questionSession", academicData.sessions, (item) => `${item.session_name} — ${item.term}`, "Select session");
-  populateAcademicSelect("resultsSession", academicData.sessions, (item) => `${item.session_name} — ${item.term}`, "All sessions", true);
+  populateAcademicSelect(
+    "resultsSession",
+    academicData.sessions,
+    (item) => `${item.session_name} — ${item.term}`,
+    currentRole === "teacher" ? "Select term" : "All sessions",
+    currentRole !== "teacher"
+  );
+  document.getElementById("resultsSession").required = currentRole === "teacher";
+  if (selectedTerm && [...document.getElementById("resultsSession").options].some((option) => option.value === selectedTerm)) {
+    document.getElementById("resultsSession").value = selectedTerm;
+  }
   populateAcademicSelect("assessmentStaff", academicData.staff, (item) => `${item.first_name} ${item.last_name} (${item.staff_code})`, "Select staff");
   populateAcademicSelect("questionStaff", academicData.staff, (item) => `${item.first_name} ${item.last_name} (${item.staff_code})`, "Select staff");
   populateAcademicSelect("scoreStaff", academicData.staff, (item) => `${item.first_name} ${item.last_name} (${item.staff_code})`, "Select staff");
@@ -903,19 +986,48 @@ function refreshAcademicSelects() {
       if (select.options.length === 2) select.selectedIndex = 1;
     }
   }
-  populateAcademicSelect("scoreAssessment", academicData.assessments, (item) => `${item.title} — ${item.subject_name} (${item.max_score})`, "Select assessment");
+  const termAssessments = academicData.assessments.filter((item) => !selectedTerm || String(item.session_id) === selectedTerm);
+  populateAcademicSelect("scoreAssessment", termAssessments, (item) =>
+    `${item.title} — ${item.class_name}, ${item.subject_name} (${item.max_score})`, "Select assessment");
   limitSubjectsToClass("assessmentClass", "assessmentSubject");
   limitSubjectsToClass("questionClass", "questionSubject");
   renderMyAssignments();
   refreshSkillsSelects();
+  renderAcademicLists();
 }
+
+document.getElementById("academicTermFilter").addEventListener("change", () => {
+  refreshAcademicSelects();
+  loadSkillsRecord();
+});
 document.getElementById("scoreAssessment").addEventListener("change", () => {
   const assessment = academicData.assessments.find((a) => String(a.id) === document.getElementById("scoreAssessment").value);
   const students = assessment
     ? academicData.students.filter((st) => String(st.current_class_id) === String(assessment.class_id))
     : academicData.students;
   populateAcademicSelect("scoreStudent", students, (item) => `${item.admission_number} — ${item.first_name} ${item.last_name}`, "Select student");
+  updateScoreSuggestion();
 });
+document.getElementById("scoreForm").elements.score.addEventListener("input", updateScoreSuggestion);
+
+function updateScoreSuggestion() {
+  const assessment = academicData.assessments.find((item) =>
+    String(item.id) === document.getElementById("scoreAssessment").value
+  );
+  const scoreInput = document.getElementById("scoreForm").elements.score;
+  const score = Number(scoreInput.value);
+  const output = document.getElementById("scoreSuggestion");
+  if (!assessment || !scoreInput.value || !Number.isFinite(score) || score < 0 || score > Number(assessment.max_score)) {
+    output.textContent = "";
+    return;
+  }
+  const scale = academicData.gradingScale;
+  if (!scale || !Array.isArray(scale.bands)) return;
+  const percentage = score / Number(assessment.max_score) * 100;
+  const band = scale.bands.find((item) => percentage >= item.minimum_percentage);
+  if (!band) return;
+  output.textContent = `Website suggestion: ${band.grade} (${percentage.toFixed(1)}%) — ${band.comment}. You may change the grade or comment before saving.`;
+}
 document.getElementById("assessmentClass").addEventListener("change", () => limitSubjectsToClass("assessmentClass", "assessmentSubject"));
 document.getElementById("questionClass").addEventListener("change", () => limitSubjectsToClass("questionClass", "questionSubject"));
 
@@ -928,7 +1040,8 @@ async function loadAcademics() {
     ["staff", "/api/dashboard/staff", "staff"],
     ["assessments", "/api/dashboard/assessments", "assessments"],
     ["scores", "/api/dashboard/scores", "scores"],
-    ["questions", "/api/dashboard/questions", "questions"],
+    ["gradingScale", "/api/dashboard/grading-scale", "grading_scale"],
+    ...(["owner", "admin"].includes(currentRole) ? [["questions", "/api/dashboard/questions", "questions"]] : []),
   ];
   try {
     myAssignments = { ...myAssignments, ...(await profileFetch("/api/dashboard/my-assignments")) };
@@ -942,12 +1055,92 @@ async function loadAcademics() {
     if (result.status === "fulfilled") academicData[key] = result.value[responseKey] || [];
     else failures.push(`${key}: ${result.reason.message}`);
   });
+  if (["owner", "admin"].includes(currentRole) && academicData.gradingScale) renderGradingScale(academicData.gradingScale);
   refreshAcademicSelects();
-  renderAcademicLists();
   document.getElementById("academicsLoadMessage").textContent = failures.length
     ? `Some academic data could not be loaded: ${failures.join("; ")}`
     : "";
 }
+
+function appendGradingBand(band = {}) {
+  const row = document.getElementById("gradingBandsBody").insertRow();
+  const minimumCell = row.insertCell();
+  const minimum = document.createElement("input");
+  minimum.type = "number";
+  minimum.min = "0";
+  minimum.max = "100";
+  minimum.step = "1";
+  minimum.required = true;
+  minimum.value = band.minimum_percentage ?? "";
+  minimum.setAttribute("aria-label", "Minimum percentage");
+  minimumCell.append(minimum);
+  const gradeCell = row.insertCell();
+  const grade = document.createElement("input");
+  grade.maxLength = 12;
+  grade.required = true;
+  grade.value = band.grade || "";
+  grade.setAttribute("aria-label", "Grade");
+  gradeCell.append(grade);
+  const commentCell = row.insertCell();
+  const comment = document.createElement("input");
+  comment.maxLength = 160;
+  comment.required = true;
+  comment.value = band.comment || "";
+  comment.setAttribute("aria-label", "Suggested comment");
+  commentCell.append(comment);
+  const actionCell = row.insertCell();
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "secondary small";
+  remove.textContent = "Remove";
+  remove.addEventListener("click", () => row.remove());
+  actionCell.append(remove);
+}
+
+function renderGradingScale(scale) {
+  document.getElementById("gradingMode").value = scale.mode;
+  const body = document.getElementById("gradingBandsBody");
+  body.replaceChildren();
+  scale.bands.forEach(appendGradingBand);
+  document.getElementById("gradingBandsEditor").classList.toggle("hidden", scale.mode !== "custom");
+}
+
+document.getElementById("gradingMode").addEventListener("change", (event) => {
+  const editor = document.getElementById("gradingBandsEditor");
+  const body = document.getElementById("gradingBandsBody");
+  if (event.currentTarget.value === "custom" && !body.children.length && academicData.gradingScale) {
+    academicData.gradingScale.bands.forEach(appendGradingBand);
+  }
+  editor.classList.toggle("hidden", event.currentTarget.value !== "custom");
+});
+document.getElementById("addGradingBand").addEventListener("click", () => appendGradingBand());
+document.getElementById("gradingScaleForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const message = document.getElementById("gradingScaleMessage");
+  const mode = document.getElementById("gradingMode").value;
+  const body = { mode };
+  if (mode === "custom") {
+    body.bands = [...document.getElementById("gradingBandsBody").rows].map((row) => ({
+      minimum_percentage: Number(row.cells[0].querySelector("input").value),
+      grade: row.cells[1].querySelector("input").value.trim(),
+      comment: row.cells[2].querySelector("input").value.trim(),
+    }));
+  }
+  try {
+    const response = await adminFetch("/api/dashboard/grading-scale", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+    academicData.gradingScale = result.grading_scale;
+    renderGradingScale(result.grading_scale);
+    message.textContent = "Grading scale saved.";
+  } catch (err) {
+    message.textContent = `Could not save grading scale: ${err.message}`;
+  }
+});
 
 function setReportRows(id, rows, columns, emptyMessage) {
   const tbody = document.getElementById(id);
@@ -1131,10 +1324,19 @@ document.getElementById("exportOverviewBtn").addEventListener("click", () => {
 document.getElementById("exportReconciliationBtn").addEventListener("click", () => {
   downloadReportCsv("/api/dashboard/reconciliation", "edubase-reconciliation.csv");
 });
+document.getElementById("printReportsBtn").addEventListener("click", () => {
+  document.body.classList.add("printing-report");
+  window.addEventListener("afterprint", () => document.body.classList.remove("printing-report"), { once: true });
+  window.print();
+});
 
 async function submitAcademicForm(form, endpoint, messageId, successMessage, refresh = loadAcademics) {
   const message = document.getElementById(messageId);
   const body = Object.fromEntries(new FormData(form).entries());
+  if (form.id === "scoreForm" && editingScoreId) {
+    body.assessment_id = document.getElementById("scoreAssessment").value;
+    body.student_id = document.getElementById("scoreStudent").value;
+  }
   for (const key of ["class_id", "subject_id", "session_id", "created_by_staff_id", "student_id", "assessment_id"]) {
     if (body[key]) body[key] = Number(body[key]);
   }
@@ -1158,6 +1360,7 @@ async function submitAcademicForm(form, endpoint, messageId, successMessage, ref
       body: JSON.stringify(body),
     });
     form.reset();
+    if (form.id === "scoreForm") clearScoreEdit();
     message.textContent = successMessage;
     await refresh();
   } catch (err) {
@@ -1179,8 +1382,14 @@ document.getElementById("assessmentForm").addEventListener("submit", (event) => 
 });
 document.getElementById("scoreForm").addEventListener("submit", (event) => {
   event.preventDefault();
-  submitAcademicForm(event.currentTarget, "/api/dashboard/scores", "scoreMessage", "Student score saved.");
+  submitAcademicForm(
+    event.currentTarget,
+    "/api/dashboard/scores",
+    "scoreMessage",
+    editingScoreId ? "Score and evaluation updated." : "Score and evaluation saved."
+  );
 });
+document.getElementById("cancelScoreEdit").addEventListener("click", clearScoreEdit);
 document.getElementById("questionForm").addEventListener("submit", (event) => {
   event.preventDefault();
   submitAcademicForm(event.currentTarget, "/api/dashboard/questions", "questionMessage", "Question added.");
@@ -1204,12 +1413,13 @@ document.getElementById("resultsForm").addEventListener("submit", async (event) 
           <td>${escapeHtml(item.assessment_title)} (${escapeHtml(String(item.assessment_type).toUpperCase())})</td>
           <td>${escapeHtml(item.score)} / ${escapeHtml(item.max_score)}</td>
           <td>${escapeHtml(item.percentage)}%</td>
-          <td>${escapeHtml(item.remark || "—")}</td>
+          <td>${escapeHtml(item.grade || "—")}</td>
+          <td>${escapeHtml(item.remark || item.suggested_comment || "—")}</td>
         </tr>`).join("")
-      : `<tr><td colspan="6" class="muted">No results found for this selection.</td></tr>`;
+      : `<tr><td colspan="7" class="muted">No results found for this selection.</td></tr>`;
   } catch (err) {
     summary.textContent = `Could not load results: ${err.message}`;
-    document.getElementById("resultsBody").innerHTML = `<tr><td colspan="6" class="muted">Results unavailable.</td></tr>`;
+    document.getElementById("resultsBody").innerHTML = `<tr><td colspan="7" class="muted">Results unavailable.</td></tr>`;
   }
 });
 
@@ -1223,6 +1433,7 @@ document.querySelectorAll(".dashboard-tab").forEach((button) => {
     document.querySelectorAll(".dashboard-view").forEach((view) => {
       view.classList.toggle("hidden", view.id !== button.dataset.view);
     });
+    document.querySelector(".dashboard-menu").open = false;
     if (button.dataset.view === "studentsView") {
       await Promise.all([loadClasses(), loadStudents()]);
     } else if (button.dataset.view === "staffView") {
@@ -1391,6 +1602,10 @@ document.getElementById("staffForm").addEventListener("submit", async (event) =>
   const form = event.currentTarget;
   const message = document.getElementById("staffMessage");
   const body = Object.fromEntries(new FormData(form).entries());
+  const isTeacher = form.elements.role.value === "teacher";
+  body.class_ids = isTeacher
+    ? [...document.getElementById("teacherClassAssignments").selectedOptions].map((option) => Number(option.value))
+    : [];
   try {
     await profileFetch("/api/dashboard/staff", {
       method: "POST",
@@ -1403,6 +1618,13 @@ document.getElementById("staffForm").addEventListener("submit", async (event) =>
   } catch (err) {
     message.textContent = `Could not add staff: ${err.message}`;
   }
+});
+
+document.querySelector('#staffForm select[name="role"]').addEventListener("change", (event) => {
+  const isTeacher = event.currentTarget.value === "teacher";
+  document.getElementById("teacherClassAssignmentField").classList.toggle("hidden", !isTeacher);
+  document.getElementById("teacherClassAssignmentHelp").classList.toggle("hidden", !isTeacher);
+  if (!isTeacher) document.getElementById("teacherClassAssignments").selectedIndex = -1;
 });
 
 document.getElementById("studentSearch").addEventListener("input", loadStudents);

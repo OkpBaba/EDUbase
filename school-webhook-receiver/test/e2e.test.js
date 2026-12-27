@@ -111,18 +111,17 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
       const kSs1 = await kid("S1-1", ss1, "Mr Hidden");
       const kSs2 = await kid("S2-1", ss2, "Dr Private");
 
-      const mkTeacher = async (code) => {
-        const made = await post(owner, "/api/dashboard/staff", { staff_code: code, first_name: code, last_name: "Teach", role: "teacher" });
+      const mkTeacher = async (code, classIds = []) => {
+        const made = await post(owner, "/api/dashboard/staff", { staff_code: code, first_name: code, last_name: "Teach", role: "teacher", class_ids: classIds });
         await post(owner, `/api/dashboard/staff/${made.staff.id}/password`, { password: "password123" });
         const login = await call(A, "POST", "/api/auth/login", { body: { staff_code: code, password: "password123" } });
         return { id: made.staff.id, token: login.token };
       };
-      const tForm = await mkTeacher("tform");   // class teacher of Primary 3
+      const tForm = await mkTeacher("tform", [primary]);   // class teacher of Primary 3
       const tSub = await mkTeacher("tsub");     // teaches Physics in SS1 only, not a form teacher
       const tNone = await mkTeacher("tnone");   // no assignment yet
       const assign = (t, classId, subjectId) => post(owner, "/api/dashboard/teaching-assignments", { staff_id: t.id, class_id: classId, subject_id: subjectId });
-      assert.equal((await assign(tForm, primary, null)).status, 201);
-      assert.equal((await assign(tForm, primary, null)).status, 409, "duplicate");
+      assert.equal((await assign(tForm, primary, null)).status, 409, "class assignment was added during staff creation");
       assert.equal((await assign(tSub, ss1, physics)).status, 201);
       assert.equal((await post({ token: tokens.bursar.token }, "/api/dashboard/teaching-assignments", { staff_id: tForm.id, class_id: primary, subject_id: null })).status, 403, "bursar cannot assign");
       assert.equal((await post({ token: tForm.token }, "/api/dashboard/teaching-assignments", { staff_id: tForm.id, class_id: ss1, subject_id: null })).status, 403, "teacher cannot assign themselves");
@@ -154,17 +153,37 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
       assert.equal((await assessment({ token: tSub.token, id: tSub.id }, ss1, english, "Eng")).status, 403, "other subject, same class");
       assert.equal((await assessment({ token: tSub.token, id: tSub.id }, ss2, physics, "Phy2")).status, 403, "same subject, other class");
       assert.equal((await assessment({ token: tNone.token, id: tNone.id }, primary, english)).status, 403, "unassigned teacher");
-      assert.equal((await post({ token: tSub.token }, "/api/dashboard/questions", { class_id: ss1, subject_id: english, session_id: ses, assessment_type: "ca", question_text: "Q?", correct_answer: "A", created_by_staff_id: tSub.id })).status, 403);
-      assert.equal((await post({ token: tSub.token }, "/api/dashboard/questions", { class_id: ss1, subject_id: physics, session_id: ses, assessment_type: "ca", question_text: "Q?", correct_answer: "A", created_by_staff_id: tSub.id })).status, 201);
+      assert.equal((await post({ token: tSub.token }, "/api/dashboard/questions", { class_id: ss1, subject_id: physics, session_id: ses, assessment_type: "ca", question_text: "Q?", correct_answer: "A", created_by_staff_id: tSub.id })).status, 403);
 
       // Scores: own assessments only, and they stay under the teacher's name.
       const score = (t, assessmentId, studentId, value) => post({ token: t.token }, "/api/dashboard/scores", { assessment_id: assessmentId, student_id: studentId, score: value, recorded_by_staff_id: 999999 });
+      const defaultScale = await get(owner, "/api/dashboard/grading-scale");
+      assert.equal(defaultScale.grading_scale.mode, "waec");
+      assert.equal((await post({ token: tSub.token }, "/api/dashboard/grading-scale", { mode: "waec" })).status, 403);
+      const customScale = await post(owner, "/api/dashboard/grading-scale", {
+        mode: "custom",
+        bands: [
+          { minimum_percentage: 80, grade: "H", comment: "High achievement" },
+          { minimum_percentage: 0, grade: "L", comment: "Keep practising" },
+        ],
+      });
+      assert.equal(customScale.status, 200);
+      assert.equal((await post(owner, "/api/dashboard/grading-scale", {
+        mode: "custom",
+        bands: [{ minimum_percentage: 80, grade: "H", comment: "High achievement" }],
+      })).status, 400);
       const ownerEnglish = (await post(owner, "/api/dashboard/assessments", { class_id: ss1, subject_id: english, session_id: ses, created_by_staff_id: tokens.owner.id, title: "Owner eng", type: "ca", max_score: 20 })).assessment;
-      assert.equal((await score(tSub, phyA.assessment.id, kSs1, 15)).status, 200);
+      const savedScore = await score(tSub, phyA.assessment.id, kSs1, 15);
+      assert.equal(savedScore.status, 200);
+      assert.equal(savedScore.score.grade, "L");
+      assert.equal(savedScore.score.remark, "Keep practising");
       assert.equal((await score(tSub, ownerEnglish.id, kSs1, 10)).status, 403, "assessment of a subject they do not teach");
       assert.equal((await score(tForm, formA.assessment.id, kPrimary, 18)).status, 200);
       assert.equal((await score(tForm, phyA.assessment.id, kSs1, 5)).status, 403, "another teacher's class");
       assert.equal((await get(mine(tSub), "/api/dashboard/scores")).scores.length, 1);
+      const gradeOverride = await score(tSub, phyA.assessment.id, kSs1, 16);
+      assert.equal(gradeOverride.score.grade, "A1");
+      assert.equal(gradeOverride.score.remark, "Excellent");
       assert.equal((await get(mine(tForm), "/api/dashboard/scores")).scores[0].recorded_by_staff_id, String(tForm.id));
       assert.deepEqual((await get(mine(tSub), "/api/dashboard/assessments")).assessments.map((a) => a.title), ["Test 1"]);
       assert.equal((await get(mine(tSub), "/api/dashboard/assessments")).assessments.length, 1);
@@ -379,6 +398,8 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     for (const route of ["/api/dashboard/tickets", "/api/dashboard/overview", "/api/dashboard/reconciliation", "/api/dashboard/deliveries"]) {
       assert.equal((await call(A, "GET", route, owner)).status, 200, route);
     }
+    assert.equal((await call(A, "GET", "/api/dashboard/overview", { token: tokens.bursar.token })).status, 403, "bursar cannot view reports");
+    assert.equal((await call(A, "GET", "/api/dashboard/reconciliation?format=csv", { token: tokens.teacher.token })).status, 403, "teacher cannot export reports");
     assert.equal((await call(A, "POST", "/api/tickets/A-1/issue", store)).status, 200);
     assert.equal((await call(A, "POST", "/api/auth/logout", bursar)).status, 200);
     assert.equal((await call(A, "GET", "/api/dashboard/ledger", bursar)).status, 401);

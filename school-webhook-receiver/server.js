@@ -9,6 +9,7 @@ const teaching = require("./teaching");
 const { registerSchoolRoutes } = require("./schools");
 const { registerLedgerRoutes } = require("./ledger");
 const { sslFor } = require("./db-ssl");
+const grading = require("./grading");
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -1172,7 +1173,7 @@ app.get("/api/dashboard/staff", async (req, res) => {
 
 app.post("/api/dashboard/staff", async (req, res) => {
   const body = req.body;
-  const allowedFields = new Set(["staff_code", "first_name", "last_name", "role", "email", "phone", "status"]);
+  const allowedFields = new Set(["staff_code", "first_name", "last_name", "role", "email", "phone", "status", "class_ids"]);
   if (!isObjectBody(body) || hasUnexpectedFields(body, allowedFields)) {
     return res.status(400).json({ error: "Invalid staff fields" });
   }
@@ -1183,31 +1184,63 @@ app.post("/api/dashboard/staff", async (req, res) => {
   const email = optionalProfileText(body.email);
   const phone = optionalProfileText(body.phone);
   const status = body.status === undefined ? "active" : requiredProfileText(body.status);
+  const classIds = body.class_ids === undefined ? [] : body.class_ids;
   if (
     !staffCode || !firstName || !lastName || !role || !STAFF_ROLES.has(role) ||
-    !email.valid || !validOptionalEmail(email.value) || !phone.valid || !status
+    !email.valid || !validOptionalEmail(email.value) || !phone.valid || !status ||
+    !Array.isArray(classIds) || classIds.length > 100 ||
+    classIds.some((id) => !Number.isSafeInteger(id) || id < 1) ||
+    new Set(classIds).size !== classIds.length ||
+    (role !== "teacher" && classIds.length > 0)
   ) {
-    return res.status(400).json({ error: "Staff code, first name, last name, and a valid role are required; check optional fields" });
+    return res.status(400).json({ error: "Staff details and class assignments are invalid" });
   }
 
   if (req.actor.role !== "owner" && role === "owner") {
     return res.status(403).json({ error: "Only an owner can add an owner", code: "role_forbidden" });
   }
 
+  let client;
   try {
+    client = await pool.connect();
+    await client.query("BEGIN");
     // TCH01 and tch01 are the same code.
-    const sameCode = await pool.query(
+    const sameCode = await client.query(
       "SELECT 1 FROM staff WHERE school_id = $1 AND lower(staff_code) = lower($2)", [req.schoolId, staffCode]);
-    if (sameCode.rows.length) return res.status(409).json({ error: "That staff code is already used in this school" });
-    const { rows } = await pool.query(
+    if (sameCode.rows.length) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "That staff code is already used in this school" });
+    }
+    if (classIds.length) {
+      const validClasses = await client.query(
+        `SELECT id FROM classes WHERE school_id = $1 AND id = ANY($2::bigint[])`,
+        [req.schoolId, classIds]
+      );
+      if (validClasses.rows.length !== classIds.length) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Choose classes that belong to this school" });
+      }
+    }
+    const { rows } = await client.query(
       `INSERT INTO staff (staff_code, first_name, last_name, role, email, phone, status, school_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, ${tenantIdSql(req)})
        RETURNING id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at`,
       [staffCode, firstName, lastName, role, email.value, phone.value, status]
     );
-    return res.status(201).json({ staff: rows[0] });
+    if (classIds.length) {
+      await client.query(
+        `INSERT INTO teaching_assignments (school_id, staff_id, class_id)
+         SELECT $1, $2, class_id FROM UNNEST($3::bigint[]) AS assigned(class_id)`,
+        [req.schoolId, rows[0].id, classIds]
+      );
+    }
+    await client.query("COMMIT");
+    return res.status(201).json({ staff: rows[0], assigned_class_count: classIds.length });
   } catch (err) {
+    if (client) await client.query("ROLLBACK").catch(() => {});
     return handleProfileWriteError(res, err, "Failed to create staff");
+  } finally {
+    if (client) client.release();
   }
 });
 
@@ -1346,6 +1379,34 @@ app.get("/api/dashboard/sessions", async (req, res) => {
     return res.json({ sessions: rows });
   } catch (err) {
     return handleAcademicError(res, err, "Failed to load academic sessions");
+  }
+});
+
+app.get("/api/dashboard/grading-scale", async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT grading_scale FROM schools WHERE id = ${tenantIdSql(req)}`
+    );
+    if (!rows.length) return res.status(404).json({ error: "School not found" });
+    return res.json({ grading_scale: grading.publicGradingScale(rows[0].grading_scale) });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load grading settings");
+  }
+});
+
+app.post("/api/dashboard/grading-scale", async (req, res) => {
+  const cleaned = grading.cleanGradingScale(req.body);
+  if (cleaned.error) return res.status(400).json({ error: cleaned.error });
+  try {
+    const { rows } = await pool.query(
+      `UPDATE schools SET grading_scale = $1::jsonb, updated_at = NOW()
+       WHERE id = $2 RETURNING grading_scale`,
+      [JSON.stringify(cleaned.value), tenantIdSql(req)]
+    );
+    if (!rows.length) return res.status(404).json({ error: "School not found" });
+    return res.json({ grading_scale: grading.publicGradingScale(rows[0].grading_scale) });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to save grading settings");
   }
 });
 
@@ -1610,17 +1671,33 @@ app.get("/api/dashboard/scores", async (req, res) => {
   try {
     const scope = await teacherScope(req);
     const where = `WHERE ${conditions.join(" AND ")}${teacherAssessmentFilter(scope, "a.class_id", "a.subject_id")}`;
-    const { rows } = await pool.query(
+    const [scoresResult, scaleResult] = await Promise.all([
+      pool.query(
       `SELECT ss.*, st.admission_number, st.first_name, st.last_name,
-              a.title AS assessment_title, a.type AS assessment_type, a.max_score
+              a.title AS assessment_title, a.type AS assessment_type, a.max_score,
+              a.session_id, ses.session_name, ses.term
        FROM student_scores ss
        JOIN students st ON st.id = ss.student_id AND st.school_id = ss.school_id
        JOIN assessments a ON a.id = ss.assessment_id AND a.school_id = ss.school_id
+       JOIN academic_sessions ses ON ses.id = a.session_id AND ses.school_id = a.school_id
        ${where}
        ORDER BY ss.created_at DESC, ss.id DESC`,
       values
-    );
-    return res.json({ scores: rows });
+      ),
+      pool.query(`SELECT grading_scale FROM schools WHERE id = ${tenantIdSql(req)}`),
+    ]);
+    const scale = grading.publicGradingScale(scaleResult.rows[0]?.grading_scale);
+    const scores = scoresResult.rows.map((row) => {
+      const computed = grading.gradeForScore(row.score, row.max_score, scale);
+      return {
+        ...row,
+        ...computed,
+        grade: row.grade_override || computed.grade,
+        suggested_comment: computed.suggested_comment,
+        remark: row.remark || computed.suggested_comment,
+      };
+    });
+    return res.json({ scores });
   } catch (err) {
     return handleAcademicError(res, err, "Failed to load scores");
   }
@@ -1628,7 +1705,7 @@ app.get("/api/dashboard/scores", async (req, res) => {
 
 app.post("/api/dashboard/scores", async (req, res) => {
   const body = req.body;
-  const fields = new Set(["assessment_id", "student_id", "score", "remark", "recorded_by_staff_id"]);
+  const fields = new Set(["assessment_id", "student_id", "score", "remark", "grade_override", "recorded_by_staff_id"]);
   if (!isObjectBody(body) || hasUnexpectedFields(body, fields)) {
     return res.status(400).json({ error: "Invalid score fields" });
   }
@@ -1637,17 +1714,23 @@ app.post("/api/dashboard/scores", async (req, res) => {
   const recordedByStaffId = requiredAcademicId(body.recorded_by_staff_id);
   const score = validAcademicScore(body.score);
   const remark = optionalProfileText(body.remark);
+  const gradeOverride = body.grade_override === undefined || body.grade_override === null
+    ? { valid: true, value: null }
+    : optionalProfileText(body.grade_override);
   if (
     !assessmentId || !studentId || !recordedByStaffId ||
-    score === null || score < 0 || !remark.valid
+    score === null || score < 0 || !remark.valid || !gradeOverride.valid ||
+    (remark.value && remark.value.length > 500) ||
+    (gradeOverride.value && gradeOverride.value.length > 12)
   ) {
     return res.status(400).json({ error: "Assessment, student, staff, and a non-negative score are required" });
   }
 
   try {
-    const [assessmentResult, studentResult] = await Promise.all([
+    const [assessmentResult, studentResult, scaleResult] = await Promise.all([
       pool.query(`SELECT id, class_id, subject_id, max_score FROM assessments WHERE id = $1 AND school_id = ${tenantIdSql(req)}`, [assessmentId]),
       pool.query(`SELECT id, current_class_id FROM students WHERE id = $1 AND school_id = ${tenantIdSql(req)}`, [studentId]),
+      pool.query(`SELECT grading_scale FROM schools WHERE id = ${tenantIdSql(req)}`),
     ]);
     if (!assessmentResult.rows.length) return res.status(404).json({ error: "Assessment not found" });
     if (!studentResult.rows.length) return res.status(404).json({ error: "Student not found" });
@@ -1661,21 +1744,33 @@ app.post("/api/dashboard/scores", async (req, res) => {
     if (score > Number(assessment.max_score)) {
       return res.status(400).json({ error: "Score cannot exceed the assessment max_score" });
     }
+    const scale = grading.publicGradingScale(scaleResult.rows[0]?.grading_scale);
+    const suggested = grading.gradeForScore(score, assessment.max_score, scale);
+    const savedRemark = remark.value;
 
     const { rows } = await pool.query(
-      `INSERT INTO student_scores (assessment_id, student_id, score, remark, recorded_by_staff_id, school_id)
-       SELECT $1, $2, $3, $4, $5, ${tenantIdSql(req)}
-       WHERE EXISTS (SELECT 1 FROM staff WHERE id = $5 AND school_id = ${tenantIdSql(req)})
+      `INSERT INTO student_scores (assessment_id, student_id, score, remark, grade_override, recorded_by_staff_id, school_id)
+       SELECT $1, $2, $3, $4, $5, $6, ${tenantIdSql(req)}
+       WHERE EXISTS (SELECT 1 FROM staff WHERE id = $6 AND school_id = ${tenantIdSql(req)})
        ON CONFLICT (assessment_id, student_id)
        DO UPDATE SET score = EXCLUDED.score,
                      remark = EXCLUDED.remark,
+                     grade_override = EXCLUDED.grade_override,
                      recorded_by_staff_id = EXCLUDED.recorded_by_staff_id,
                      updated_at = NOW()
        RETURNING *`,
-      [assessmentId, studentId, score, remark.value, recordedByStaffId]
+      [assessmentId, studentId, score, savedRemark, gradeOverride.value, recordedByStaffId]
     );
     if (!rows.length) return res.status(404).json({ error: "Recording staff member not found" });
-    return res.status(200).json({ score: rows[0] });
+    return res.status(200).json({
+      score: {
+        ...rows[0],
+        ...suggested,
+        grade: gradeOverride.value || suggested.grade,
+        suggested_comment: suggested.suggested_comment,
+        remark: savedRemark || suggested.suggested_comment,
+      },
+    });
   } catch (err) {
     return handleAcademicError(res, err, "Failed to record score");
   }
@@ -1702,9 +1797,10 @@ app.get("/api/dashboard/students/:id/results", async (req, res) => {
     const values = [studentId];
     const sessionCondition = sessionId ? " AND a.session_id = $2" : "";
     if (sessionId) values.push(sessionId);
-    const { rows } = await pool.query(
+    const [resultsResult, scaleResult] = await Promise.all([
+      pool.query(
       `SELECT ss.id AS student_score_id, ss.assessment_id, a.title AS assessment_title,
-              a.type AS assessment_type, a.max_score, ss.score, ss.remark, ss.created_at,
+              a.type AS assessment_type, a.max_score, ss.score, ss.remark, ss.grade_override, ss.created_at,
               sub.id AS subject_id, sub.name AS subject_name, sub.code AS subject_code,
               ses.id AS session_id, ses.session_name, ses.term
        FROM student_scores ss
@@ -1714,17 +1810,24 @@ app.get("/api/dashboard/students/:id/results", async (req, res) => {
        WHERE ss.student_id = $1 AND ss.school_id = ${tenantIdSql(req)}${sessionCondition}
        ORDER BY ses.created_at DESC, sub.name, a.created_at, a.id`,
       values
-    );
+      ),
+      pool.query(`SELECT grading_scale FROM schools WHERE id = ${tenantIdSql(req)}`),
+    ]);
+    const scale = grading.publicGradingScale(scaleResult.rows[0]?.grading_scale);
     let totalScore = 0;
     let totalMaxScore = 0;
-    const results = rows.map((row) => {
+    const results = resultsResult.rows.map((row) => {
       const score = Number(row.score);
       const maxScore = Number(row.max_score);
       totalScore += score;
       totalMaxScore += maxScore;
+      const computed = grading.gradeForScore(score, maxScore, scale);
       return {
         ...row,
-        percentage: Number(((score / maxScore) * 100).toFixed(2)),
+        ...computed,
+        grade: row.grade_override || computed.grade,
+        suggested_comment: computed.suggested_comment,
+        remark: row.remark || computed.suggested_comment,
       };
     });
     return res.json({

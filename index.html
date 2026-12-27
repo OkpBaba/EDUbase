@@ -25,15 +25,18 @@
   </header>
 
   <main class="container no-print">
-    <nav class="dashboard-tabs" role="tablist" aria-label="Dashboard sections">
-      <button type="button" class="dashboard-tab active" role="tab" aria-selected="true" data-view="paymentsView">Payments</button>
-      <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="studentsView">Students</button>
-      <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="staffView">Staff</button>
-      <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="academicsView">Academics</button>
-      <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="signInView">Pages &amp; branding</button>
-      <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="ledgerView">Ledger &amp; Store</button>
-      <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="reportsView">Overview / Reports</button>
-    </nav>
+    <details class="dashboard-menu">
+      <summary>Menu</summary>
+      <nav class="dashboard-menu-items" role="tablist" aria-label="Dashboard sections">
+        <button type="button" class="dashboard-tab active" role="tab" aria-selected="true" data-view="paymentsView">Payments</button>
+        <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="studentsView">Students</button>
+        <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="staffView" data-roles="owner admin">Staff</button>
+        <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="academicsView">Teacher &amp; academics</button>
+        <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="signInView" data-roles="owner admin">School pages &amp; branding</button>
+        <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="ledgerView">Ledger &amp; Store</button>
+        <button type="button" class="dashboard-tab" role="tab" aria-selected="false" data-view="reportsView" data-roles="owner admin">Reports</button>
+      </nav>
+    </details>
 
     <div id="paymentsView" class="dashboard-view">
       <section class="kpis">
@@ -120,7 +123,7 @@
       <section id="studentHistory" class="panel hidden" aria-live="polite"></section>
     </section>
 
-    <section id="staffView" class="dashboard-view hidden" role="tabpanel">
+    <section id="staffView" class="dashboard-view hidden" role="tabpanel" data-roles="owner admin">
       <section class="panel">
         <div class="panel-head profile-head">
           <h2>Staff Profiles</h2>
@@ -143,6 +146,10 @@
           </label>
           <label>Email<input name="email" type="email" /></label>
           <label>Phone<input name="phone" type="tel" /></label>
+          <label id="teacherClassAssignmentField" class="hidden">Assign classes to this teacher
+            <select id="teacherClassAssignments" name="class_ids" multiple size="5"></select>
+          </label>
+          <p id="teacherClassAssignmentHelp" class="modal-sub hidden">Select classes this teacher can handle. You can add subject-specific assignments afterward.</p>
           <button type="submit">Add Staff</button>
         </form>
         <p id="staffMessage" class="profile-message" aria-live="polite"></p>
@@ -179,11 +186,23 @@
 
     <section id="academicsView" class="dashboard-view hidden" role="tabpanel">
       <p id="academicsLoadMessage" class="profile-message" aria-live="polite"></p>
+      <section class="panel" id="teacherDashboardPanel" data-roles="teacher">
+        <h2>Teacher dashboard</h2>
+        <p class="muted">Choose a school term to enter scores and student evaluations for your assigned classes.</p>
+        <label class="term-filter">Academic term
+          <select id="academicTermFilter"><option value="">Loading terms…</option></select>
+        </label>
+        <div class="teacher-summary">
+          <article class="card"><span>Assigned classes</span><strong id="teacherClassCount">0</strong></article>
+          <article class="card"><span>Assessments this term</span><strong id="teacherAssessmentCount">0</strong></article>
+          <article class="card"><span>Scores recorded this term</span><strong id="teacherScoreCount">0</strong></article>
+        </div>
+      </section>
       <section class="panel" id="myAssignmentsPanel" data-roles="teacher">
         <h2>My classes</h2>
         <p id="myAssignmentsText" class="muted">Loading…</p>
       </section>
-      <section class="panel">
+      <section class="panel" data-roles="owner admin">
         <h2>Subjects</h2>
         <form id="subjectForm" class="profile-form" data-roles="owner admin">
           <h3>Add Subject</h3>
@@ -198,7 +217,7 @@
         </table></div>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-roles="owner admin">
         <h2>Academic Sessions</h2>
         <form id="sessionForm" class="profile-form" data-roles="owner admin">
           <h3>Add Academic Session</h3>
@@ -214,7 +233,7 @@
         </table></div>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-roles="owner admin">
         <h2>Assessments</h2>
         <form id="assessmentForm" class="profile-form">
           <h3>Create Assessment</h3>
@@ -244,15 +263,18 @@
           <h3>Score Entry</h3>
           <label>Assessment<select name="assessment_id" id="scoreAssessment" required></select></label>
           <label>Student<select name="student_id" id="scoreStudent" required></select></label>
-          <label>Recorded by<select name="recorded_by_staff_id" id="scoreStaff" required></select></label>
+          <label id="scoreStaffLabel" data-roles="owner admin">Recorded by<select name="recorded_by_staff_id" id="scoreStaff" required></select></label>
           <label>Score<input name="score" type="number" min="0" step="0.01" required /></label>
-          <label>Remark<input name="remark" /></label>
-          <button type="submit">Save Score</button>
+          <label>Grade (optional correction)<input name="grade_override" id="scoreGrade" maxlength="12" placeholder="Calculated automatically" /></label>
+          <label>Teacher comment<textarea name="remark" id="scoreRemark" maxlength="500" placeholder="A suggested comment will be added automatically"></textarea></label>
+          <button id="saveScoreButton" type="submit">Save score and evaluation</button>
+          <button id="cancelScoreEdit" class="secondary hidden" type="button">Cancel edit</button>
         </form>
         <p id="scoreMessage" class="profile-message" aria-live="polite"></p>
+        <p id="scoreSuggestion" class="results-summary" aria-live="polite"></p>
         <div class="table-wrap"><table>
-          <thead><tr><th>Student</th><th>Assessment</th><th>Score</th><th>Out of</th><th>Remark</th></tr></thead>
-          <tbody id="scoresBody"><tr><td colspan="5" class="muted">No scores loaded.</td></tr></tbody>
+          <thead><tr><th>Student</th><th>Assessment / term</th><th>Score</th><th>Grade</th><th>Teacher comment</th><th></th></tr></thead>
+          <tbody id="scoresBody"><tr><td colspan="6" class="muted">No scores loaded.</td></tr></tbody>
         </table></div>
       </section>
 
@@ -265,12 +287,12 @@
         </form>
         <p id="resultsSummary" class="results-summary" aria-live="polite"></p>
         <div class="table-wrap"><table>
-          <thead><tr><th>Session</th><th>Subject</th><th>Assessment</th><th>Score</th><th>Percent</th><th>Remark</th></tr></thead>
-          <tbody id="resultsBody"><tr><td colspan="6" class="muted">Select a student to view results.</td></tr></tbody>
+          <thead><tr><th>Session</th><th>Subject</th><th>Assessment</th><th>Score</th><th>Percent</th><th>Grade</th><th>Remark</th></tr></thead>
+          <tbody id="resultsBody"><tr><td colspan="7" class="muted">Select a student to view results.</td></tr></tbody>
         </table></div>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-roles="owner admin">
         <h2>Question Bank</h2>
         <form id="questionForm" class="profile-form">
           <h3>Add Question</h3>
@@ -296,8 +318,8 @@
       </section>
 
       <section class="panel" id="skillsPanel" data-roles="owner admin teacher">
-        <h2>Skills &amp; conduct</h2>
-        <p class="muted">Psychomotor, affective and physical/health ratings (1 = poor, 5 = excellent), plus the student's strengths. Class teachers only.</p>
+        <h2>Student evaluation</h2>
+        <p class="muted">Record psychomotor, affective, and physical/health ratings (1 = poor, 5 = excellent), plus strengths and comments for the selected term.</p>
         <form id="skillsForm" class="profile-form">
           <label>Class<select id="skillsClass"></select></label>
           <label>Session<select id="skillsSession" required></select></label>
@@ -307,6 +329,27 @@
           <button type="submit">Save skills record</button>
         </form>
         <p id="skillsMessage" class="profile-message" aria-live="polite"></p>
+      </section>
+      <section class="panel" id="gradingSettingsPanel" data-roles="owner admin">
+        <h2>Automatic grades and comments</h2>
+        <p class="modal-sub">Use the WAEC A1–F9 scale or create school-specific grade bands and suggested comments. Teachers can review and adjust each result.</p>
+        <form id="gradingScaleForm" class="profile-form">
+          <label>Grading scale
+            <select id="gradingMode" name="mode">
+              <option value="waec">WAEC A1–F9</option>
+              <option value="custom">Custom school scale</option>
+            </select>
+          </label>
+          <div id="gradingBandsEditor" class="grading-bands-editor hidden">
+            <div class="table-wrap"><table>
+              <thead><tr><th>Minimum %</th><th>Grade</th><th>Suggested comment</th><th></th></tr></thead>
+              <tbody id="gradingBandsBody"></tbody>
+            </table></div>
+            <button id="addGradingBand" class="secondary" type="button">Add grade band</button>
+          </div>
+          <button type="submit">Save grading scale</button>
+        </form>
+        <p id="gradingScaleMessage" class="profile-message" aria-live="polite"></p>
       </section>
     </section>
 
@@ -417,7 +460,7 @@
       </section>
     </section>
 
-    <section id="reportsView" class="dashboard-view hidden" role="tabpanel">
+    <section id="reportsView" class="dashboard-view hidden" role="tabpanel" data-roles="owner admin">
       <section class="panel">
         <div class="panel-head report-head">
           <div>
@@ -425,6 +468,7 @@
             <p class="muted report-filter-note">UTC dates filter dated activity; student and staff counts show the current roster. Session filters apply to assessments and recorded scores (subjects are session-independent).</p>
           </div>
           <div class="report-export-actions">
+                <button id="printReportsBtn" type="button" class="secondary">Print reports</button>
             <button id="exportOverviewBtn" type="button" class="secondary">Export overview CSV</button>
             <button id="exportReconciliationBtn" type="button" class="secondary">Export reconciliation CSV</button>
           </div>

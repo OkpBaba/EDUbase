@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { Pool } = require("pg");
+const { DEFAULT_GRADING_SCALE } = require("../grading");
 
 const originalQuery = Pool.prototype.query;
 const originalDatabaseUrl = process.env.DATABASE_URL;
@@ -22,6 +23,7 @@ const staff = [{ id: 1, staff_code: "ST-1", first_name: "Tola", last_name: "Ade"
 const assessments = [];
 const scores = [];
 const questions = [];
+let gradingScale = DEFAULT_GRADING_SCALE;
 
 function fakeQuery(sql, values = []) {
   const query = sql.replace(/\s+/g, " ").trim();
@@ -30,6 +32,13 @@ function fakeQuery(sql, values = []) {
   }
   if (query.startsWith("SELECT id, session_name, term, is_current, created_at FROM academic_sessions")) {
     return Promise.resolve({ rows: sessions });
+  }
+  if (query.startsWith("SELECT grading_scale FROM schools")) {
+    return Promise.resolve({ rows: [{ grading_scale: gradingScale }] });
+  }
+  if (query.startsWith("UPDATE schools SET grading_scale")) {
+    gradingScale = typeof values[0] === "string" ? JSON.parse(values[0]) : values[0];
+    return Promise.resolve({ rows: [{ grading_scale: gradingScale }] });
   }
   if (query.startsWith("INSERT INTO academic_sessions")) {
     const row = { id: sessions.length + 1, session_name: values[0], term: values[1], is_current: values[2] };
@@ -92,7 +101,8 @@ function fakeQuery(sql, values = []) {
     Object.assign(row, {
       score: values[2],
       remark: values[3],
-      recorded_by_staff_id: values[4],
+      grade_override: values[4],
+      recorded_by_staff_id: values[5],
       updated_at: new Date().toISOString(),
     });
     if (!existing) scores.push(row);
@@ -110,6 +120,9 @@ function fakeQuery(sql, values = []) {
         assessment_title: assessments.find((item) => item.id === score.assessment_id).title,
         assessment_type: assessments.find((item) => item.id === score.assessment_id).type,
         max_score: assessments.find((item) => item.id === score.assessment_id).max_score,
+        session_id: assessments.find((item) => item.id === score.assessment_id).session_id,
+        session_name: sessions.find((item) => item.id === assessments.find((assessment) => assessment.id === score.assessment_id).session_id).session_name,
+        term: sessions.find((item) => item.id === assessments.find((assessment) => assessment.id === score.assessment_id).session_id).term,
       })),
     });
   }
@@ -135,6 +148,7 @@ function fakeQuery(sql, values = []) {
           max_score: assessment.max_score,
           score: score.score,
           remark: score.remark,
+          grade_override: score.grade_override,
           subject_id: subject.id,
           subject_name: subject.name,
           subject_code: subject.code,
@@ -218,20 +232,46 @@ test("admin academic routes validate, create, score, summarize, and manage quest
     assert.equal(wrongClass.response.status, 400);
     const firstScore = await request("/scores", {
       method: "POST",
-      body: { assessment_id: 1, student_id: 1, recorded_by_staff_id: 1, score: 8, remark: "Good" },
+      body: { assessment_id: 1, student_id: 1, recorded_by_staff_id: 1, score: 8 },
     });
     assert.equal(firstScore.response.status, 200);
+    assert.equal(firstScore.data.score.grade, "A1");
+    assert.equal(firstScore.data.score.remark, "Excellent");
+    assert.equal(scores[0].remark, null, "automatic comments are recalculated instead of being stored as overrides");
+    const recalculatedScore = await request("/scores", {
+      method: "POST",
+      body: { assessment_id: 1, student_id: 1, recorded_by_staff_id: 1, score: 3 },
+    });
+    assert.equal(recalculatedScore.data.score.grade, "F9");
+    assert.equal(recalculatedScore.data.score.remark, "Needs improvement");
     await request("/scores", {
       method: "POST",
       body: { assessment_id: 2, student_id: 1, recorded_by_staff_id: 1, score: 15 },
     });
     const updatedScore = await request("/scores", {
       method: "POST",
-      body: { assessment_id: 1, student_id: 1, recorded_by_staff_id: 1, score: 9, remark: "Improved" },
+      body: { assessment_id: 1, student_id: 1, recorded_by_staff_id: 1, score: 9, remark: "Improved", grade_override: "B1" },
     });
     assert.equal(updatedScore.response.status, 200);
     assert.equal(scores.length, 2, "one score row remains per assessment/student");
     assert.equal(updatedScore.data.score.score, 9);
+    assert.equal(updatedScore.data.score.grade, "B1");
+    assert.equal(updatedScore.data.score.remark, "Improved");
+
+    const customScale = await request("/grading-scale", {
+      method: "POST",
+      body: {
+        mode: "custom",
+        bands: [
+          { minimum_percentage: 80, grade: "H", comment: "High achievement" },
+          { minimum_percentage: 0, grade: "L", comment: "Keep practising" },
+        ],
+      },
+    });
+    assert.equal(customScale.response.status, 200);
+    assert.equal((await request("/grading-scale")).data.grading_scale.mode, "custom");
+    assert.equal((await request("/scores")).data.scores.find((item) => item.assessment_id === 1).grade, "B1", "teacher grade overrides remain visible");
+    assert.equal((await request("/students/1/results")).data.results.find((item) => item.assessment_id === 2).grade, "L");
 
     const results = await request("/students/1/results");
     assert.equal(results.response.status, 200);
