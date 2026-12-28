@@ -33,10 +33,93 @@ function registerLedgerRoutes(app, { pool }) {
     }
   }
 
+  app.get("/api/dashboard/inventory-items", async (req, res) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT i.id, i.name, i.unit_price,
+                COALESCE(SUM(CASE WHEN m.movement_type = 'received' THEN m.quantity ELSE -m.quantity END), 0) AS quantity_on_hand
+         FROM inventory_items i
+         LEFT JOIN inventory_stock_movements m
+           ON m.inventory_item_id = i.id AND m.school_id = i.school_id
+         WHERE i.school_id = $1
+         GROUP BY i.id
+         ORDER BY i.name, i.id`,
+        [req.schoolId]
+      );
+      return res.json({ items: rows });
+    } catch (err) { return fail(res, err); }
+  });
+
+  app.post("/api/dashboard/inventory-items", async (req, res) => {
+    const allowedFields = new Set(["name", "unit_price", "opening_quantity"]);
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body) ||
+        Object.keys(req.body).some((field) => !allowedFields.has(field))) {
+      return res.status(400).json({ error: "Invalid inventory item fields" });
+    }
+    const name = String(req.body?.name || "").trim();
+    const unitPrice = units(req.body?.unit_price, 100, { allowZero: true });
+    const openingQuantity = units(req.body?.opening_quantity, 1000, { allowZero: true });
+    if (!name || name.length > 120 || unitPrice === null || openingQuantity === null) {
+      return res.status(400).json({ error: "Item name, valid unit price, and opening quantity are required" });
+    }
+
+    try {
+      const result = await inTransaction(async (db) => {
+        const { rows } = await db.query(
+          "INSERT INTO inventory_items (school_id, name, unit_price) VALUES ($1, $2, $3) RETURNING id, name, unit_price",
+          [req.schoolId, name, unitPrice / 100]
+        );
+        const item = rows[0];
+        if (openingQuantity > 0) {
+          await db.query(
+            `INSERT INTO inventory_stock_movements
+              (school_id, inventory_item_id, movement_type, quantity, recorded_by_staff_id)
+             VALUES ($1, $2, 'received', $3, $4)`,
+            [req.schoolId, item.id, openingQuantity / 1000, req.actor.staffId]
+          );
+        }
+        return { status: 201, body: { item, quantity_on_hand: openingQuantity / 1000 } };
+      });
+      return res.status(result.status).json(result.body);
+    } catch (err) {
+      if (err.code === "23505") return res.status(409).json({ error: "An inventory item with that name already exists" });
+      return fail(res, err);
+    }
+  });
+
+  app.post("/api/dashboard/inventory-items/:id/restock", async (req, res) => {
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body) ||
+        Object.keys(req.body).some((field) => field !== "quantity")) {
+      return res.status(400).json({ error: "Invalid restock fields" });
+    }
+    const itemId = req.params.id;
+    const quantity = units(req.body?.quantity, 1000);
+    if (!isId(itemId) || quantity === null) {
+      return res.status(400).json({ error: "A valid inventory item and restock quantity are required" });
+    }
+    try {
+      const result = await inTransaction(async (db) => {
+        const item = (await db.query(
+          "SELECT id FROM inventory_items WHERE id = $1 AND school_id = $2 FOR UPDATE",
+          [itemId, req.schoolId]
+        )).rows[0];
+        if (!item) return { status: 404, body: { error: "Inventory item not found" } };
+        await db.query(
+          `INSERT INTO inventory_stock_movements
+            (school_id, inventory_item_id, movement_type, quantity, recorded_by_staff_id)
+           VALUES ($1, $2, 'received', $3, $4)`,
+          [req.schoolId, item.id, quantity / 1000, req.actor.staffId]
+        );
+        return { status: 201, body: { item_id: item.id, quantity_added: quantity / 1000 } };
+      });
+      return res.status(result.status).json(result.body);
+    } catch (err) { return fail(res, err); }
+  });
+
   app.get("/api/dashboard/ledger", async (req, res) => {
     try {
       const { rows } = await pool.query(
-        `SELECT le.id, le.payment_reference, le.student_id, le.student_class, le.item_name, le.quantity,
+        `SELECT le.id, le.payment_reference, le.student_id, le.inventory_item_id, le.student_class, le.item_name, le.quantity,
                 le.unit_amount, le.amount, le.currency, le.created_at,
                 s.admission_number, s.first_name, s.last_name,
                 COALESCE((SELECT SUM(si.issued_quantity) FROM store_issuances si
@@ -57,12 +140,14 @@ function registerLedgerRoutes(app, { pool }) {
       name: String(item?.item_name || "").trim(),
       qty: units(item?.quantity, 1000),
       unit: units(item?.unit_amount, 100, { allowZero: true }),
+      inventoryItemId: item?.inventory_item_id == null || item.inventory_item_id === ""
+        ? null
+        : isId(item.inventory_item_id) ? Number(item.inventory_item_id) : NaN,
     }));
     if (!reference || !isId(studentId) || !items.length || items.length > 50 ||
-        items.some((i) => !i.name || i.qty === null || i.unit === null)) {
+        items.some((i) => i.qty === null || (i.inventoryItemId === null && (!i.name || i.unit === null)) || Number.isNaN(i.inventoryItemId))) {
       return res.status(400).json({ error: "Choose a payment and a student, and give each item a name, quantity and price" });
     }
-    for (const item of items) item.kobo = Math.round((item.qty * item.unit) / 1000);
 
     try {
       const result = await inTransaction(async (db) => {
@@ -76,6 +161,25 @@ function registerLedgerRoutes(app, { pool }) {
            LEFT JOIN classes c ON c.id = s.current_class_id AND c.school_id = s.school_id
            WHERE s.id = $1 AND s.school_id = $2`, [studentId, req.schoolId])).rows[0];
         if (!student) return { status: 404, body: { error: "Student not found" } };
+           const inventoryIds = [...new Set(items.filter((item) => item.inventoryItemId !== null).map((item) => item.inventoryItemId))];
+           const inventoryRows = inventoryIds.length
+             ? (await db.query(
+               "SELECT id, name, unit_price FROM inventory_items WHERE school_id = $1 AND id = ANY($2::bigint[]) FOR SHARE",
+               [req.schoolId, inventoryIds]
+             )).rows
+             : [];
+           if (inventoryRows.length !== inventoryIds.length) {
+             return { status: 404, body: { error: "One or more inventory items were not found" } };
+           }
+           const inventoryById = new Map(inventoryRows.map((item) => [String(item.id), item]));
+           for (const item of items) {
+             if (item.inventoryItemId !== null) {
+               const inventoryItem = inventoryById.get(String(item.inventoryItemId));
+               item.name = inventoryItem.name;
+               item.unit = units(inventoryItem.unit_price, 100, { allowZero: true });
+             }
+             item.kobo = Math.round((item.qty * item.unit) / 1000);
+           }
         const used = (await db.query(
           "SELECT COALESCE(SUM(amount), 0) AS total FROM ledger_entries WHERE payment_reference = $1 AND school_id = $2",
           [reference, req.schoolId])).rows[0].total;
@@ -89,10 +193,12 @@ function registerLedgerRoutes(app, { pool }) {
         for (const item of items) {
           entries.push((await db.query(
             `INSERT INTO ledger_entries (school_owner_id, school_id, payment_reference, student_class, receipt_reference,
-               item_name, quantity, unit_amount, amount, currency, student_id, recorded_by_staff_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id, item_name, amount`,
+               item_name, quantity, unit_amount, amount, currency, student_id, recorded_by_staff_id, inventory_item_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+             RETURNING id, item_name, amount, inventory_item_id`,
             [String(req.schoolId), req.schoolId, reference, studentClass, `RCT-${ticket.id}`, item.name,
-             item.qty / 1000, item.unit / 100, item.kobo / 100, ticket.currency, studentId, req.actor.staffId])).rows[0]);
+             item.qty / 1000, item.unit / 100, item.kobo / 100, ticket.currency, studentId, req.actor.staffId,
+             item.inventoryItemId])).rows[0]);
         }
         return { status: 201, body: { entries, remaining: (remaining - wanted) / 100 } };
       });
@@ -105,19 +211,55 @@ function registerLedgerRoutes(app, { pool }) {
     const qty = units(req.body?.quantity, 1000);
     if (!isId(entryId) || qty === null) return res.status(400).json({ error: "A ledger item and quantity are required" });
     try {
-      const { rows } = await pool.query(
-        `INSERT INTO store_issuances (school_owner_id, school_id, ledger_entry_id, item_name, issued_quantity,
-           issued_by, student_id, recorded_by_staff_id)
-         SELECT le.school_owner_id, le.school_id, le.id, le.item_name, $3, $4, le.student_id, $5
-         FROM ledger_entries le WHERE le.id = $1 AND le.school_id = $2
-         RETURNING id, item_name, issued_quantity`,
-        [entryId, req.schoolId, qty / 1000, req.actor.name, req.actor.staffId]
-      );
-      if (!rows.length) return res.status(404).json({ error: "Ledger item not found" });
-      res.status(201).json({ issuance: rows[0] });
+      const result = await inTransaction(async (db) => {
+        const entry = (await db.query(
+          `SELECT id, inventory_item_id, student_id
+           FROM ledger_entries WHERE id = $1 AND school_id = $2`,
+          [entryId, req.schoolId]
+        )).rows[0];
+        if (!entry) return { status: 404, body: { error: "Ledger item not found" } };
+
+        if (entry.inventory_item_id !== null) {
+          const inventoryItem = (await db.query(
+            "SELECT id FROM inventory_items WHERE id = $1 AND school_id = $2 FOR UPDATE",
+            [entry.inventory_item_id, req.schoolId]
+          )).rows[0];
+          if (!inventoryItem) return { status: 404, body: { error: "Inventory item not found" } };
+          const stock = (await db.query(
+            `SELECT COALESCE(SUM(CASE WHEN movement_type = 'received' THEN quantity ELSE -quantity END), 0) AS quantity_on_hand
+             FROM inventory_stock_movements WHERE school_id = $1 AND inventory_item_id = $2`,
+            [req.schoolId, inventoryItem.id]
+          )).rows[0].quantity_on_hand;
+          const stockUnits = units(stock, 1000, { allowZero: true });
+          if (stockUnits === null) throw new Error("Inventory stock quantity is invalid");
+          if (stockUnits < qty) {
+            return { status: 409, body: { error: `Not enough stock available (${stock} remaining)` } };
+          }
+        }
+
+        const issuance = (await db.query(
+          `INSERT INTO store_issuances (school_owner_id, school_id, ledger_entry_id, item_name, issued_quantity,
+             issued_by, student_id, recorded_by_staff_id, inventory_item_id)
+           SELECT le.school_owner_id, le.school_id, le.id, le.item_name, $3, $4, le.student_id, $5, le.inventory_item_id
+           FROM ledger_entries le WHERE le.id = $1 AND le.school_id = $2
+           RETURNING id, item_name, issued_quantity, inventory_item_id`,
+          [entryId, req.schoolId, qty / 1000, req.actor.name, req.actor.staffId]
+        )).rows[0];
+        if (!issuance) return { status: 404, body: { error: "Ledger item not found" } };
+        if (issuance.inventory_item_id !== null) {
+          await db.query(
+            `INSERT INTO inventory_stock_movements
+              (school_id, inventory_item_id, movement_type, quantity, recorded_by_staff_id, store_issuance_id)
+             VALUES ($1, $2, 'issued', $3, $4, $5)`,
+            [req.schoolId, issuance.inventory_item_id, issuance.issued_quantity, req.actor.staffId, issuance.id]
+          );
+        }
+        return { status: 201, body: { issuance } };
+      });
+      return res.status(result.status).json(result.body);
     } catch (err) {
       if (err.code === "P0001") return res.status(409).json({ error: "That is more than the quantity still owed" });
-      fail(res, err);
+      return fail(res, err);
     }
   });
 }

@@ -36,6 +36,7 @@ const RULES = [
   ["POST", /^\/tickets\/[^/]+\/issue$/, ["bursar", "storekeeper"]],
   ["GET", /^\/dashboard\/ledger$/, ["bursar", "storekeeper"]],
   ["POST", /^\/dashboard\/ledger$/, ["bursar"]],
+  ["GET", /^\/dashboard\/inventory-items$/, ["bursar"]],
   ["POST", /^\/dashboard\/store-issuances$/, ["storekeeper"]],
   ["GET", /^\/dashboard\/(students|classes)$/, ALL],
   ["GET", /^\/dashboard\/students\/\d+$/, ["bursar"]],

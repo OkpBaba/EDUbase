@@ -1,6 +1,7 @@
 const ISSUED_KEY = "edubase_issued_refs_v1";
 const DETAILS_KEY = "edubase_receipt_details_v1";
 let allTickets = [];
+let inventoryItems = [];
 let activeRef = null;
 // The sign-in page has already checked who this is. Only a short-lived session token is kept, per tab.
 const SESSION_KEY = "edubase.session";
@@ -484,18 +485,31 @@ async function loadClasses() {
   const message = document.getElementById("classMessage");
   try {
     const data = await profileFetch("/api/dashboard/classes");
+    const classes = data.classes || [];
     const select = document.getElementById("studentClassSelect");
     const selected = select.value;
     select.replaceChildren(new Option("No class selected", ""));
-    for (const item of data.classes || []) {
+    for (const item of classes) {
       const label = `${item.level} ${item.name}${item.section ? ` ${item.section}` : ""}`;
       select.add(new Option(label, String(item.id)));
     }
     if ([...select.options].some((option) => option.value === selected)) select.value = selected;
+    const classesBody = document.getElementById("classesBody");
+    if (classesBody) {
+      classesBody.innerHTML = classes.length
+        ? classes.map((item) => `<tr>
+            <td>${escapeHtml(item.level)}</td>
+            <td>${escapeHtml(item.name)}</td>
+            <td>${escapeHtml(item.section || "—")}</td>
+          </tr>`).join("")
+        : `<tr><td colspan="3" class="muted">No classes have been added yet.</td></tr>`;
+    }
     if (message) message.textContent = "";
-    return data.classes || [];
+    return classes;
   } catch (err) {
     if (message) message.textContent = `Could not load classes: ${err.message}`;
+    const classesBody = document.getElementById("classesBody");
+    if (classesBody) classesBody.innerHTML = `<tr><td colspan="3" class="muted">Could not load classes.</td></tr>`;
     return [];
   }
 }
@@ -684,6 +698,83 @@ async function renderAssignments() {
   });
 }
 
+function syncLedgerInventoryItem() {
+  const select = document.getElementById("ledgerInventoryItem");
+  const nameInput = document.getElementById("ledgerItem");
+  const priceInput = document.getElementById("ledgerPrice");
+  const item = inventoryItems.find((entry) => String(entry.id) === select.value);
+  if (!item) {
+    if (nameInput.dataset.inventorySelected === "true") {
+      nameInput.value = "";
+      priceInput.value = "";
+    }
+    nameInput.readOnly = false;
+    priceInput.readOnly = false;
+    nameInput.dataset.inventorySelected = "false";
+    return;
+  }
+  nameInput.value = item.name;
+  priceInput.value = item.unit_price;
+  nameInput.readOnly = true;
+  priceInput.readOnly = true;
+  nameInput.dataset.inventorySelected = "true";
+}
+
+async function loadInventoryItems() {
+  const data = await profileFetch("/api/dashboard/inventory-items");
+  inventoryItems = data.items || [];
+
+  const select = document.getElementById("ledgerInventoryItem");
+  const previousItem = select.value;
+  select.replaceChildren(new Option("Other fee / custom item", ""));
+  for (const item of inventoryItems) {
+    select.add(new Option(
+      `${item.name} — ${Number(item.quantity_on_hand)} available`,
+      String(item.id)
+    ));
+  }
+  if ([...select.options].some((option) => option.value === previousItem)) select.value = previousItem;
+  syncLedgerInventoryItem();
+
+  const tbody = document.getElementById("inventoryItemsBody");
+  tbody.innerHTML = inventoryItems.length
+    ? inventoryItems.map((item) => `<tr>
+        <td>${escapeHtml(item.name)}</td>
+        <td>${escapeHtml(formatMoney(item.unit_price))}</td>
+        <td>${escapeHtml(Number(item.quantity_on_hand))}</td>
+        <td><form class="restock-form" data-restock-item="${escapeHtml(item.id)}">
+          <input name="quantity" type="number" min="0.001" step="0.001" required aria-label="Quantity to add for ${escapeHtml(item.name)}" />
+          <button type="submit" class="secondary small">Add stock</button>
+        </form></td>
+      </tr>`).join("")
+    : `<tr><td colspan="4" class="muted">No inventory items have been added yet.</td></tr>`;
+
+  tbody.querySelectorAll("form[data-restock-item]").forEach((form) => {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const message = document.getElementById("inventoryMessage");
+      const button = form.querySelector("button");
+      button.disabled = true;
+      try {
+        const result = await profileFetch(
+          `/api/dashboard/inventory-items/${encodeURIComponent(form.dataset.restockItem)}/restock`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ quantity: form.elements.quantity.value }),
+          }
+        );
+        message.textContent = `Added ${result.quantity_added} to stock.`;
+        await loadInventoryItems();
+      } catch (err) {
+        message.textContent = `Could not add stock: ${err.message}`;
+      } finally {
+        button.disabled = false;
+      }
+    });
+  });
+}
+
 document.getElementById("assignmentClose").addEventListener("click", () => {
   document.getElementById("assignmentPanel").classList.add("hidden");
 });
@@ -719,6 +810,7 @@ async function loadLedger() {
         profileFetch("/api/dashboard/tickets"),
         profileFetch("/api/dashboard/students"),
       ]);
+      await loadInventoryItems();
       populateAcademicSelect("ledgerPayment",
         (tickets.tickets || []).map((t) => ({ ...t, id: t.payment_reference })),
         (t) => `${t.payment_reference} — ${t.payer_name || "Unknown payer"} — ${formatMoney(t.amount_paid, t.currency)}`,
@@ -782,9 +874,16 @@ document.getElementById("ledgerForm").addEventListener("submit", async (event) =
       body: JSON.stringify({
         payment_reference: value("ledgerPayment"),
         student_id: Number(value("ledgerStudent")),
-        items: [{ item_name: value("ledgerItem"), quantity: value("ledgerQty"), unit_amount: value("ledgerPrice") }],
+        items: [{
+          item_name: value("ledgerItem"),
+          quantity: value("ledgerQty"),
+          unit_amount: value("ledgerPrice"),
+          inventory_item_id: value("ledgerInventoryItem") || null,
+        }],
       }),
     });
+    document.getElementById("ledgerInventoryItem").value = "";
+    syncLedgerInventoryItem();
     document.getElementById("ledgerItem").value = "";
     document.getElementById("ledgerPrice").value = "";
     message.textContent = `Saved. ${formatMoney(result.remaining)} of this payment is still unallocated.`;
@@ -793,6 +892,30 @@ document.getElementById("ledgerForm").addEventListener("submit", async (event) =
     message.textContent = `Could not save: ${err.message}`;
   } finally {
     submit.disabled = false;
+  }
+});
+document.getElementById("ledgerInventoryItem").addEventListener("change", syncLedgerInventoryItem);
+
+document.getElementById("inventoryItemForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const message = document.getElementById("inventoryMessage");
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    const body = Object.fromEntries(new FormData(form).entries());
+    const result = await profileFetch("/api/dashboard/inventory-items", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    form.reset();
+    message.textContent = `Added ${result.item.name} to inventory.`;
+    await loadInventoryItems();
+  } catch (err) {
+    message.textContent = `Could not add inventory item: ${err.message}`;
+  } finally {
+    button.disabled = false;
   }
 });
 
@@ -1517,6 +1640,14 @@ document.querySelectorAll(".dashboard-tab").forEach((button) => {
     openDashboardView(button);
     if (button.dataset.view === "studentsView") {
       await Promise.all([loadClasses(), loadStudents()]);
+    } else if (button.dataset.view === "classesView") {
+      await loadClasses();
+    } else if (button.dataset.view === "inventoryView") {
+      try {
+        await loadInventoryItems();
+      } catch (err) {
+        document.getElementById("inventoryMessage").textContent = `Could not load inventory: ${err.message}`;
+      }
     } else if (button.dataset.view === "staffView") {
       await loadStaff();
     } else if (button.dataset.view === "ledgerView") {

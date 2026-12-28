@@ -33,7 +33,11 @@
           <p class="menu-group-label">School</p>
           <button id="studentsMenuItem" type="button" class="dashboard-tab" role="tab" aria-selected="false" aria-controls="studentsView" data-view="studentsView">
             <span class="menu-item-icon" aria-hidden="true">STU</span>
-            <span class="menu-item-copy"><span>Students</span><small>Manage student profiles and classes</small></span>
+            <span class="menu-item-copy"><span>Students</span><small>Manage student profiles</small></span>
+          </button>
+          <button id="classesMenuItem" type="button" class="dashboard-tab" role="tab" aria-selected="false" aria-controls="classesView" data-view="classesView" data-roles="owner admin">
+            <span class="menu-item-icon" aria-hidden="true">CLS</span>
+            <span class="menu-item-copy"><span>Classes</span><small>Add classes and view the class list</small></span>
           </button>
           <button id="staffMenuItem" type="button" class="dashboard-tab" role="tab" aria-selected="false" aria-controls="staffView" data-view="staffView" data-roles="owner admin">
             <span class="menu-item-icon" aria-hidden="true">STF</span>
@@ -56,6 +60,10 @@
           <button id="ledgerMenuItem" type="button" class="dashboard-tab" role="tab" aria-selected="false" aria-controls="ledgerView" data-view="ledgerView">
             <span class="menu-item-icon" aria-hidden="true">LED</span>
             <span class="menu-item-copy"><span>Ledger &amp; Store</span><small>Manage ledger lines and store issues</small></span>
+          </button>
+          <button id="inventoryMenuItem" type="button" class="dashboard-tab" role="tab" aria-selected="false" aria-controls="inventoryView" data-view="inventoryView" data-roles="owner admin">
+            <span class="menu-item-icon" aria-hidden="true">INV</span>
+            <span class="menu-item-copy"><span>Inventory items</span><small>Manage stock items and quantities</small></span>
           </button>
         </div>
         <div class="menu-category" role="group" aria-label="Administration">
@@ -185,17 +193,49 @@
           </table>
         </div>
       </section>
-      <details class="panel class-editor" data-roles="owner admin">
-        <summary>Add Class</summary>
+      <section id="studentHistory" class="panel hidden" aria-live="polite"></section>
+    </section>
+
+    <section id="classesView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="classesMenuItem" data-roles="owner admin">
+      <section class="panel">
+        <h2>Add classes</h2>
+        <p class="muted">Create the class names and levels used by your school.</p>
         <form id="classForm" class="profile-form">
           <label>Class name<input name="name" required /></label>
           <label>Level<input name="level" required /></label>
-          <label>Section<input name="section" /></label>
-          <button type="submit">Add Class</button>
+          <label>Section (optional)<input name="section" /></label>
+          <button type="submit">Add class</button>
         </form>
         <p id="classMessage" class="profile-message" aria-live="polite"></p>
-      </details>
-      <section id="studentHistory" class="panel hidden" aria-live="polite"></section>
+      </section>
+      <section class="panel">
+        <h2>School classes</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Level</th><th>Class</th><th>Section</th></tr></thead>
+          <tbody id="classesBody"><tr><td colspan="3" class="muted">Load classes to view the list.</td></tr></tbody>
+        </table></div>
+      </section>
+    </section>
+
+    <section id="inventoryView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="inventoryMenuItem" data-roles="owner admin">
+      <section class="panel">
+        <h2>Add inventory item</h2>
+        <p class="muted">Add an item and its opening stock. Stock is reduced only when an item is handed over.</p>
+        <form id="inventoryItemForm" class="profile-form">
+          <label>Item name<input name="name" maxlength="120" required /></label>
+          <label>Unit price<input name="unit_price" type="number" min="0" step="0.01" required /></label>
+          <label>Opening quantity<input name="opening_quantity" type="number" min="0" step="0.001" value="0" required /></label>
+          <button type="submit">Add inventory item</button>
+        </form>
+        <p id="inventoryMessage" class="profile-message" aria-live="polite"></p>
+      </section>
+      <section class="panel">
+        <h2>Inventory stock</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Item</th><th>Unit price</th><th>Available</th><th>Restock</th></tr></thead>
+          <tbody id="inventoryItemsBody"><tr><td colspan="4" class="muted">Load inventory items to view stock.</td></tr></tbody>
+        </table></div>
+      </section>
     </section>
 
     <section id="staffView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="staffMenuItem" data-roles="owner admin">
@@ -519,7 +559,8 @@
         <form id="ledgerForm" class="profile-form">
           <label>Payment<select id="ledgerPayment" required></select></label>
           <label>Student<select id="ledgerStudent" required></select></label>
-          <label>Item<input id="ledgerItem" required placeholder="e.g. School uniform" /></label>
+          <label>Inventory item (optional)<select id="ledgerInventoryItem"><option value="">Other fee / custom item</option></select></label>
+          <label>Item or fee name<input id="ledgerItem" required placeholder="e.g. School uniform" /></label>
           <label>Quantity<input id="ledgerQty" type="number" min="0.001" step="0.001" value="1" required /></label>
           <label>Unit price<input id="ledgerPrice" type="number" min="0" step="0.01" required /></label>
           <button type="submit">Add ledger line</button>

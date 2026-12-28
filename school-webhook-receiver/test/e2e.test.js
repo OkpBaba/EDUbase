@@ -87,6 +87,9 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     const status = async (role, method, route, body) => (await call(A, method, route, { token: tokens[role].token, body })).status;
     assert.equal(await status("teacher", "GET", "/api/dashboard/tickets"), 403);
     assert.equal(await status("teacher", "POST", "/api/dashboard/students", {}), 403);
+    assert.equal(await status("teacher", "GET", "/api/dashboard/inventory-items"), 403);
+    assert.equal(await status("bursar", "GET", "/api/dashboard/inventory-items"), 200);
+    assert.equal(await status("bursar", "POST", "/api/dashboard/inventory-items", {}), 403);
     assert.equal(await status("storekeeper", "POST", "/api/dashboard/ledger", {}), 403);
     assert.equal(await status("bursar", "POST", "/api/dashboard/store-issuances", {}), 403);
     assert.equal(await status("bursar", "POST", `/api/dashboard/staff/${tokens.owner.id}/password`, { password: "hijacked123" }), 403);
@@ -348,6 +351,52 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     assert.equal((await issue(1)).status, 201);
     assert.equal((await issue(2)).status, 409);
     assert.equal((await call(B, "POST", "/api/dashboard/store-issuances", { key: beta.admin_key, body: { ledger_entry_id: Number(entry.id), quantity: 1 } })).status, 404);
+
+    const inventoryItem = await call(A, "POST", "/api/dashboard/inventory-items", {
+      ...owner, body: { name: "Uniform", unit_price: 5, opening_quantity: 1 },
+    });
+    assert.equal(inventoryItem.status, 201);
+    assert.equal((await call(A, "POST", "/api/dashboard/inventory-items", {
+      ...tokens.admin, body: { name: "Notebook", unit_price: 2.5, opening_quantity: 0 },
+    })).status, 201, "admins can add inventory items");
+    assert.equal((await call(A, "POST", "/api/dashboard/inventory-items", {
+      ...owner, body: { name: "uniform", unit_price: 5, opening_quantity: 1 },
+    })).status, 409, "duplicate names are rejected case-insensitively");
+    assert.deepEqual((await call(B, "GET", "/api/dashboard/inventory-items", { key: beta.admin_key })).items, [], "inventory is school-scoped");
+
+    const catalogLine = {
+      payment_reference: "A-1",
+      student_id: student.id,
+      items: [{ inventory_item_id: inventoryItem.item.id, quantity: 4, unit_amount: 999 }],
+    };
+    assert.equal((await call(A, "POST", "/api/dashboard/ledger", { ...bursar, body: catalogLine })).status, 201);
+    let inventory = (await call(A, "GET", "/api/dashboard/inventory-items", { ...owner })).items;
+    assert.equal(Number(inventory.find((item) => Number(item.id) === Number(inventoryItem.item.id)).quantity_on_hand), 1, "purchase allocation does not deduct stock before handover");
+    const catalogEntry = (await call(A, "GET", "/api/dashboard/ledger", bursar)).entries
+      .find((item) => Number(item.inventory_item_id) === Number(inventoryItem.item.id));
+    assert.ok(catalogEntry);
+    assert.equal(Number(catalogEntry.unit_amount), 5, "the catalog price overrides a client-supplied price");
+    const studentRecords = await call(A, "GET", `/api/dashboard/students/${student.id}`, owner);
+    assert.ok(studentRecords.ledger_entries.some((item) => item.id === catalogEntry.id), "catalog purchase is recorded on the student profile");
+
+    const issueCatalog = (quantity) => call(A, "POST", "/api/dashboard/store-issuances", {
+      ...store, body: { ledger_entry_id: Number(catalogEntry.id), quantity },
+    });
+    assert.equal((await issueCatalog(1)).status, 201);
+    assert.equal((await issueCatalog(1)).status, 409, "handover cannot reduce inventory below zero");
+    assert.equal((await call(A, "POST", `/api/dashboard/inventory-items/${inventoryItem.item.id}/restock`, {
+      ...owner, body: { quantity: 3 },
+    })).status, 201);
+    assert.equal((await issueCatalog(2)).status, 201);
+    inventory = (await call(A, "GET", "/api/dashboard/inventory-items", { ...owner })).items;
+    assert.equal(Number(inventory.find((item) => Number(item.id) === Number(inventoryItem.item.id)).quantity_on_hand), 1);
+    const updatedStudentRecords = await call(A, "GET", `/api/dashboard/students/${student.id}`, owner);
+    assert.equal(
+      updatedStudentRecords.store_issuances.filter((item) => Number(item.ledger_entry_id) === Number(catalogEntry.id))
+        .reduce((sum, item) => sum + Number(item.issued_quantity), 0),
+      3,
+      "store handovers are recorded on the student profile"
+    );
 
     // Developer creates a school with an owner whose password the developer chooses.
     const G = "gamma.edu.test";

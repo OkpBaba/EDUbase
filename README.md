@@ -34,7 +34,8 @@ Only the developer key can add a school. On `/platform`:
    Replacing a password signs that person out.
 School owners and admins can also add staff and reset passwords from their own **Staff** tab.
 Passwords are stored scrambled and cannot be looked up later, so write down the ones you choose. Staff codes ignore capital letters.
-Classes are school-defined: create the class names and levels your school uses, then select one or more classes when adding a teacher. Subject-specific assignments can be added afterward.
+Classes are school-defined: owners and admins can add them from **Menu > School > Classes**, then select one or more classes when adding a teacher. Subject-specific assignments can be added afterward.
+Owners and admins can add stock items from **Menu > Finance > Inventory items**, set opening quantities and prices, and record later restocks. When recording a student's payment allocation, select a catalog item to link it to the student's profile; the catalog price is used. Available stock decreases only when the item is handed over, and both the purchase and handover appear in the student's linked records.
 Each school has its own sign-in link, `/school/<slug>` (for example `/school/riverside`). The developer area shows the
 sign-in link when a school is created and both its sign-in and public homepage links on the school's page. Once you have your own domain,
 set `TENANT_BASE_DOMAIN` (with a wildcard DNS record pointing at Render) and `SCHOOL_LINK_STYLE=subdomain`, and the

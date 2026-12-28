@@ -18,3 +18,15 @@ test("teachers can record scores and view their terms but cannot create assessme
   assert.equal(roleAllows("teacher", "POST", "/dashboard/assessments"), false);
   assert.equal(roleAllows("teacher", "POST", "/dashboard/questions"), false);
 });
+
+test("only owners and admins can manage inventory while bursars may read the item list", () => {
+  for (const role of ["owner", "admin"]) {
+    assert.equal(roleAllows(role, "GET", "/dashboard/inventory-items"), true);
+    assert.equal(roleAllows(role, "POST", "/dashboard/inventory-items"), true);
+    assert.equal(roleAllows(role, "POST", "/dashboard/inventory-items/1/restock"), true);
+  }
+  assert.equal(roleAllows("bursar", "GET", "/dashboard/inventory-items"), true);
+  assert.equal(roleAllows("bursar", "POST", "/dashboard/inventory-items"), false);
+  assert.equal(roleAllows("storekeeper", "GET", "/dashboard/inventory-items"), false);
+  assert.equal(roleAllows("teacher", "GET", "/dashboard/inventory-items"), false);
+});

@@ -204,8 +204,8 @@ button.secondary, .button.secondary {
 .results-summary { min-height: 1.2em; color: var(--gold); font-weight: 600; }
 .profile-form button { min-height: 2.4rem; }
 .profile-message { min-height: 1.2em; margin: 0.25rem 0 0.75rem; color: var(--muted); font-size: 0.85rem; }
-.class-editor summary { color: var(--gold); cursor: pointer; font-weight: 600; }
-.class-editor[open] summary { margin-bottom: 1rem; }
+.restock-form { display: flex; align-items: center; gap: 0.4rem; min-width: 190px; }
+.restock-form input { min-width: 0; width: 6rem; }
 .report-head { align-items: flex-start; gap: 1rem; }
 .report-head h2, .report-grid h2 { margin: 0 0 0.75rem; font-size: 1rem; }
 .report-filter-note { margin: 0; font-size: 0.8rem; }
