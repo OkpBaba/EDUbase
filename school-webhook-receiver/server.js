@@ -10,6 +10,7 @@ const { registerSchoolRoutes } = require("./schools");
 const { registerLedgerRoutes } = require("./ledger");
 const { sslFor } = require("./db-ssl");
 const grading = require("./grading");
+const scoring = require("./results");
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -1596,6 +1597,408 @@ app.post("/api/dashboard/skills", async (req, res) => {
   }
 });
 
+// ---- Class-and-subject results, comment bank, score ratios, enrolment, attendance ----
+
+async function schoolScoreRatio(req, client = pool) {
+  const { rows } = await client.query(`SELECT score_ratio FROM schools WHERE id = ${tenantIdSql(req)}`);
+  return scoring.publicScoreRatio(rows[0]?.score_ratio);
+}
+
+async function schoolGradingScale(req) {
+  const { rows } = await pool.query(`SELECT grading_scale FROM schools WHERE id = ${tenantIdSql(req)}`);
+  return grading.publicGradingScale(rows[0]?.grading_scale);
+}
+
+async function loadCommentBank(req) {
+  const { rows } = await pool.query(
+    `SELECT id, comment_text, min_percentage FROM result_comments
+     WHERE school_id = ${tenantIdSql(req)} ORDER BY min_percentage DESC NULLS LAST, id`
+  );
+  return rows;
+}
+
+// Checks the session, class and subject all belong to this school. Returns the ids, or null if any is missing.
+async function academicTriple(req, body) {
+  const sessionId = requiredAcademicId(body.session_id);
+  const classId = requiredAcademicId(body.class_id);
+  const subjectId = requiredAcademicId(body.subject_id);
+  if (!sessionId || !classId || !subjectId) return null;
+  const school = tenantIdSql(req);
+  const { rows } = await pool.query(
+    `SELECT
+       EXISTS (SELECT 1 FROM academic_sessions WHERE id = $1 AND school_id = ${school}) AS session_ok,
+       EXISTS (SELECT 1 FROM classes WHERE id = $2 AND school_id = ${school}) AS class_ok,
+       EXISTS (SELECT 1 FROM subjects WHERE id = $3 AND school_id = ${school}) AS subject_ok`,
+    [sessionId, classId, subjectId]
+  );
+  const ok = rows[0];
+  if (!ok.session_ok || !ok.class_ok || !ok.subject_ok) return null;
+  return { sessionId, classId, subjectId };
+}
+
+app.get("/api/dashboard/score-ratio", async (req, res) => {
+  try {
+    return res.json({ score_ratio: await schoolScoreRatio(req) });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load score ratio");
+  }
+});
+
+app.post("/api/dashboard/score-ratio", async (req, res) => {
+  const cleaned = scoring.cleanScoreRatio(req.body);
+  if (cleaned.error) return res.status(400).json({ error: cleaned.error });
+  try {
+    const { rows } = await pool.query(
+      `UPDATE schools SET score_ratio = $1::jsonb, updated_at = NOW() WHERE id = ${tenantIdSql(req)} RETURNING score_ratio`,
+      [JSON.stringify(cleaned.value)]
+    );
+    if (!rows.length) return res.status(404).json({ error: "School not found" });
+    return res.json({ score_ratio: scoring.publicScoreRatio(rows[0].score_ratio) });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to save score ratio");
+  }
+});
+
+app.get("/api/dashboard/result-comments", async (req, res) => {
+  try {
+    return res.json({ comments: await loadCommentBank(req) });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load comments");
+  }
+});
+
+app.post("/api/dashboard/result-comments", async (req, res) => {
+  const body = req.body;
+  if (!isObjectBody(body) || hasUnexpectedFields(body, new Set(["comment_text", "min_percentage"]))) {
+    return res.status(400).json({ error: "Invalid comment fields" });
+  }
+  const cleaned = scoring.cleanComment(body.comment_text);
+  if (cleaned.error || !cleaned.value) return res.status(400).json({ error: cleaned.error || "Write the comment text" });
+  let minimum = null;
+  if (body.min_percentage !== undefined && body.min_percentage !== null && body.min_percentage !== "") {
+    minimum = Number(body.min_percentage);
+    if (!Number.isInteger(minimum) || minimum < 0 || minimum > 100) {
+      return res.status(400).json({ error: "Minimum percentage must be a whole number from 0 to 100, or left blank" });
+    }
+  }
+  try {
+    const { rows } = await pool.query(
+      `INSERT INTO result_comments (school_id, comment_text, min_percentage)
+       VALUES (${tenantIdSql(req)}, $1, $2) RETURNING id, comment_text, min_percentage`,
+      [cleaned.value, minimum]
+    );
+    return res.status(201).json({ comment: rows[0] });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to save comment");
+  }
+});
+
+app.delete("/api/dashboard/result-comments/:id", async (req, res) => {
+  const id = requiredAcademicId(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid comment id" });
+  try {
+    const { rowCount } = await pool.query(
+      `DELETE FROM result_comments WHERE id = $1 AND school_id = ${tenantIdSql(req)}`, [id]
+    );
+    if (!rowCount) return res.status(404).json({ error: "Comment not found" });
+    return res.json({ ok: true });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to remove comment");
+  }
+});
+
+// Admin and owner set which students of a class take a subject in a term.
+app.get("/api/dashboard/subject-enrolments", async (req, res) => {
+  const triple = await academicTriple(req, req.query);
+  if (!triple) return res.status(400).json({ error: "Choose a valid session, class and subject" });
+  try {
+    const school = tenantIdSql(req);
+    const [students, enrolled] = await Promise.all([
+      pool.query(
+        `SELECT id, admission_number, first_name, last_name FROM students
+         WHERE school_id = ${school} AND current_class_id = $1 AND status = 'active'
+         ORDER BY last_name, first_name`, [triple.classId]),
+      pool.query(
+        `SELECT student_id FROM subject_enrolments
+         WHERE school_id = ${school} AND session_id = $1 AND class_id = $2 AND subject_id = $3`,
+        [triple.sessionId, triple.classId, triple.subjectId]),
+    ]);
+    return res.json({ students: students.rows, enrolled: enrolled.rows.map((row) => row.student_id) });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load enrolment");
+  }
+});
+
+app.post("/api/dashboard/subject-enrolments", async (req, res) => {
+  const body = req.body;
+  if (!isObjectBody(body) || hasUnexpectedFields(body, new Set(["session_id", "class_id", "subject_id", "student_ids"]))) {
+    return res.status(400).json({ error: "Invalid enrolment fields" });
+  }
+  const triple = await academicTriple(req, body);
+  if (!triple) return res.status(400).json({ error: "Choose a valid session, class and subject" });
+  if (!Array.isArray(body.student_ids) || body.student_ids.length > 500) {
+    return res.status(400).json({ error: "student_ids must be a list of students" });
+  }
+  const studentIds = [];
+  for (const value of body.student_ids) {
+    const id = requiredAcademicId(value);
+    if (!id) return res.status(400).json({ error: "Each student must be a valid id" });
+    studentIds.push(id);
+  }
+  const client = await pool.connect();
+  try {
+    const school = tenantIdSql(req);
+    await client.query("BEGIN");
+    // Only students who belong to this class can be enrolled in its subjects.
+    const valid = await client.query(
+      `SELECT id FROM students WHERE school_id = ${school} AND current_class_id = $1 AND id = ANY($2::bigint[])`,
+      [triple.classId, studentIds]
+    );
+    if (valid.rows.length !== new Set(studentIds).size) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Some students are not in this class" });
+    }
+    await client.query(
+      `DELETE FROM subject_enrolments
+       WHERE school_id = ${school} AND session_id = $1 AND class_id = $2 AND subject_id = $3
+         AND NOT (student_id = ANY($4::bigint[]))`,
+      [triple.sessionId, triple.classId, triple.subjectId, studentIds]
+    );
+    for (const studentId of new Set(studentIds)) {
+      await client.query(
+        `INSERT INTO subject_enrolments (school_id, session_id, class_id, subject_id, student_id)
+         VALUES (${school}, $1, $2, $3, $4)
+         ON CONFLICT (school_id, session_id, class_id, subject_id, student_id) DO NOTHING`,
+        [triple.sessionId, triple.classId, triple.subjectId, studentId]
+      );
+    }
+    await client.query("COMMIT");
+    return res.json({ ok: true, enrolled: new Set(studentIds).size });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    return handleAcademicError(res, err, "Failed to save enrolment");
+  } finally {
+    client.release();
+  }
+});
+
+// Teachers see the students enrolled in a subject they teach (form teachers see every subject of their class).
+app.get("/api/dashboard/subject-results", async (req, res) => {
+  const triple = await academicTriple(req, req.query);
+  if (!triple) return res.status(400).json({ error: "Choose a valid session, class and subject" });
+  try {
+    const scope = await teacherScope(req);
+    if (scope && !scope.canTeach(triple.classId, triple.subjectId)) return notAssigned(res);
+    const school = tenantIdSql(req);
+    const [students, ratio, comments, scale] = await Promise.all([
+      pool.query(
+        `SELECT s.id AS student_id, s.admission_number, s.first_name, s.last_name,
+                r.ca1, r.ca2, r.exam, r.total, r.grade, r.comment
+         FROM subject_enrolments e
+         JOIN students s ON s.id = e.student_id AND s.school_id = e.school_id
+         LEFT JOIN subject_results r ON r.school_id = e.school_id AND r.session_id = e.session_id
+           AND r.class_id = e.class_id AND r.subject_id = e.subject_id AND r.student_id = e.student_id
+         WHERE e.school_id = ${school} AND e.session_id = $1 AND e.class_id = $2 AND e.subject_id = $3
+         ORDER BY s.last_name, s.first_name`,
+        [triple.sessionId, triple.classId, triple.subjectId]
+      ),
+      schoolScoreRatio(req),
+      loadCommentBank(req),
+      schoolGradingScale(req),
+    ]);
+    return res.json({ students: students.rows, score_ratio: ratio, comments, grading_scale: scale });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load results");
+  }
+});
+
+app.post("/api/dashboard/subject-results", async (req, res) => {
+  const body = req.body;
+  if (!isObjectBody(body) || hasUnexpectedFields(body, new Set(["session_id", "class_id", "subject_id", "rows"]))) {
+    return res.status(400).json({ error: "Invalid results fields" });
+  }
+  const triple = await academicTriple(req, body);
+  if (!triple) return res.status(400).json({ error: "Choose a valid session, class and subject" });
+  if (!Array.isArray(body.rows) || body.rows.length === 0 || body.rows.length > 500) {
+    return res.status(400).json({ error: "Send the scores for at least one student" });
+  }
+  const client = await pool.connect();
+  try {
+    const scope = await teacherScope(req);
+    if (scope && !scope.canTeach(triple.classId, triple.subjectId)) return notAssigned(res);
+    const school = tenantIdSql(req);
+    const ratio = await schoolScoreRatio(req, client);
+    const scale = await schoolGradingScale(req);
+    const comments = await loadCommentBank(req);
+
+    const entries = [];
+    for (const row of body.rows) {
+      const studentId = requiredAcademicId(row && row.student_id);
+      if (!studentId) return res.status(400).json({ error: "Each row needs a valid student" });
+      const cleaned = scoring.cleanScoreEntry(row, ratio);
+      if (cleaned.error) return res.status(400).json({ error: cleaned.error });
+      if (cleaned.value) entries.push({ studentId, ...cleaned.value });
+    }
+    if (!entries.length) return res.status(400).json({ error: "Enter CA1, CA2 and exam for at least one student" });
+
+    const enrolled = await client.query(
+      `SELECT student_id FROM subject_enrolments
+       WHERE school_id = ${school} AND session_id = $1 AND class_id = $2 AND subject_id = $3 AND student_id = ANY($4::bigint[])`,
+      [triple.sessionId, triple.classId, triple.subjectId, entries.map((entry) => entry.studentId)]
+    );
+    if (enrolled.rows.length !== new Set(entries.map((entry) => entry.studentId)).size) {
+      return res.status(400).json({ error: "Some students are not enrolled in this subject for this term" });
+    }
+
+    await client.query("BEGIN");
+    const saved = [];
+    for (const entry of entries) {
+      const total = scoring.totalOf(entry);
+      const band = grading.gradeForScore(total, 100, scale);
+      const comment = entry.comment || scoring.suggestComment(comments, total) || band.suggested_comment;
+      const { rows } = await client.query(
+        `INSERT INTO subject_results (school_id, session_id, class_id, subject_id, student_id, ca1, ca2, exam, total, grade, comment, recorded_by_staff_id)
+         VALUES (${school}, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (school_id, session_id, class_id, subject_id, student_id)
+         DO UPDATE SET ca1 = EXCLUDED.ca1, ca2 = EXCLUDED.ca2, exam = EXCLUDED.exam, total = EXCLUDED.total,
+           grade = EXCLUDED.grade, comment = EXCLUDED.comment, recorded_by_staff_id = EXCLUDED.recorded_by_staff_id, updated_at = NOW()
+         RETURNING student_id, ca1, ca2, exam, total, grade, comment`,
+        [triple.sessionId, triple.classId, triple.subjectId, entry.studentId, entry.ca1, entry.ca2, entry.exam, total, band.grade, comment, req.actor.staffId]
+      );
+      saved.push(rows[0]);
+    }
+    await client.query("COMMIT");
+    return res.json({ ok: true, saved });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    return handleAcademicError(res, err, "Failed to save results");
+  } finally {
+    client.release();
+  }
+});
+
+// Attendance is kept by the class (form) teacher, the owner or the admin.
+app.get("/api/dashboard/attendance", async (req, res) => {
+  const sessionId = requiredAcademicId(req.query.session_id);
+  const classId = requiredAcademicId(req.query.class_id);
+  if (!sessionId || !classId) return res.status(400).json({ error: "session_id and class_id are required" });
+  try {
+    const scope = await teacherScope(req);
+    if (scope && !scope.isFormTeacher(classId)) return notAssigned(res);
+    const school = tenantIdSql(req);
+    const { rows } = await pool.query(
+      `SELECT s.id AS student_id, s.admission_number, s.first_name, s.last_name,
+              a.times_present, a.times_school_opened
+       FROM students s
+       LEFT JOIN student_attendance a ON a.student_id = s.id AND a.session_id = $1 AND a.school_id = s.school_id
+       WHERE s.school_id = ${school} AND s.current_class_id = $2 AND s.status = 'active'
+       ORDER BY s.last_name, s.first_name`,
+      [sessionId, classId]
+    );
+    return res.json({ students: rows });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load attendance");
+  }
+});
+
+app.post("/api/dashboard/attendance", async (req, res) => {
+  const body = req.body;
+  if (!isObjectBody(body) || hasUnexpectedFields(body, new Set(["session_id", "class_id", "rows"]))) {
+    return res.status(400).json({ error: "Invalid attendance fields" });
+  }
+  const sessionId = requiredAcademicId(body.session_id);
+  const classId = requiredAcademicId(body.class_id);
+  if (!sessionId || !classId) return res.status(400).json({ error: "session_id and class_id are required" });
+  if (!Array.isArray(body.rows) || body.rows.length === 0 || body.rows.length > 500) {
+    return res.status(400).json({ error: "Send attendance for at least one student" });
+  }
+  const entries = [];
+  for (const row of body.rows) {
+    const studentId = requiredAcademicId(row && row.student_id);
+    const present = Number(row && row.times_present);
+    const opened = Number(row && row.times_school_opened);
+    if (!studentId) return res.status(400).json({ error: "Each row needs a valid student" });
+    if (!Number.isInteger(present) || !Number.isInteger(opened) || present < 0 || opened < 0 || present > 1000 || opened > 1000) {
+      return res.status(400).json({ error: "Attendance counts must be whole numbers" });
+    }
+    if (present > opened) return res.status(400).json({ error: "Times present cannot be more than times school opened" });
+    entries.push({ studentId, present, opened });
+  }
+  const client = await pool.connect();
+  try {
+    const scope = await teacherScope(req);
+    if (scope && !scope.isFormTeacher(classId)) return notAssigned(res);
+    const school = tenantIdSql(req);
+    const members = await client.query(
+      `SELECT id FROM students WHERE school_id = ${school} AND current_class_id = $1 AND id = ANY($2::bigint[])`,
+      [classId, entries.map((entry) => entry.studentId)]
+    );
+    if (members.rows.length !== new Set(entries.map((entry) => entry.studentId)).size) {
+      return res.status(400).json({ error: "Some students are not in this class" });
+    }
+    await client.query("BEGIN");
+    for (const entry of entries) {
+      await client.query(
+        `INSERT INTO student_attendance (school_id, session_id, student_id, times_present, times_school_opened, recorded_by_staff_id)
+         VALUES (${school}, $1, $2, $3, $4, $5)
+         ON CONFLICT (school_id, session_id, student_id)
+         DO UPDATE SET times_present = EXCLUDED.times_present, times_school_opened = EXCLUDED.times_school_opened,
+           recorded_by_staff_id = EXCLUDED.recorded_by_staff_id, updated_at = NOW()`,
+        [sessionId, entry.studentId, entry.present, entry.opened, req.actor.staffId]
+      );
+    }
+    await client.query("COMMIT");
+    return res.json({ ok: true, saved: entries.length });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    return handleAcademicError(res, err, "Failed to save attendance");
+  } finally {
+    client.release();
+  }
+});
+
+// A printable-style term summary for one student, limited to the classes the teacher handles.
+app.get("/api/dashboard/term-report", async (req, res) => {
+  const studentId = requiredAcademicId(req.query.student_id);
+  const sessionId = requiredAcademicId(req.query.session_id);
+  if (!studentId || !sessionId) return res.status(400).json({ error: "student_id and session_id are required" });
+  try {
+    const school = tenantIdSql(req);
+    const student = await pool.query(
+      `SELECT id, admission_number, first_name, last_name, current_class_id FROM students WHERE id = $1 AND school_id = ${school}`,
+      [studentId]
+    );
+    if (!student.rows.length) return res.status(404).json({ error: "Student not found" });
+    const scope = await teacherScope(req);
+    if (scope && !scope.classIds.has(String(student.rows[0].current_class_id))) return notAssigned(res);
+    const [subjects, attendance, ratings, note] = await Promise.all([
+      pool.query(
+        `SELECT sub.name AS subject_name, r.ca1, r.ca2, r.exam, r.total, r.grade, r.comment
+         FROM subject_results r JOIN subjects sub ON sub.id = r.subject_id AND sub.school_id = r.school_id
+         WHERE r.school_id = ${school} AND r.student_id = $1 AND r.session_id = $2
+         ORDER BY sub.name`, [studentId, sessionId]),
+      pool.query(
+        `SELECT times_present, times_school_opened FROM student_attendance
+         WHERE school_id = ${school} AND student_id = $1 AND session_id = $2`, [studentId, sessionId]),
+      pool.query(
+        `SELECT domain, trait, rating FROM student_skill_records
+         WHERE school_id = ${school} AND student_id = $1 AND session_id = $2`, [studentId, sessionId]),
+      pool.query(
+        `SELECT strengths FROM student_term_notes WHERE school_id = ${school} AND student_id = $1 AND session_id = $2`,
+        [studentId, sessionId]),
+    ]);
+    return res.json({
+      student: student.rows[0],
+      subjects: subjects.rows,
+      attendance: attendance.rows[0] || null,
+      ratings: ratings.rows,
+      strengths: note.rows[0]?.strengths || "",
+    });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load term report");
+  }
+});
+
 app.get("/api/dashboard/assessments", async (req, res) => {
   try {
     const scope = await teacherScope(req);
@@ -2587,6 +2990,7 @@ for (const [route, file] of [
   ["/branding.js", "branding.js"],
   ["/routes.js", "routes.js"],
   ["/action-bar.js", "action-bar.js"],
+  ["/results-entry.js", "results-entry.js"],
 ]) {
   app.get(route, (req, res) => res.sendFile(path.join(FRONTEND_DIR, file)));
 }

@@ -196,7 +196,7 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
       assert.equal((await get(mine(tSub), `/api/dashboard/students/${kSs1}/results`)).status, 403, "results are for the form teacher");
 
       // Skills and conduct: class teachers only, for students in their own class.
-      const skills = { student_id: kPrimary, session_id: ses, ratings: { psychomotor: { Handwriting: 4 }, affective: { Punctuality: 5 }, physical_health: { "Physical fitness": 3 } }, strengths: "Great at drawing" };
+      const skills = { student_id: kPrimary, session_id: ses, ratings: { psychomotor: { Handwriting: 4 }, punctuality: { Punctuality: 5 }, physical_health: { "Physical fitness": 3 } }, strengths: "Great at drawing" };
       assert.equal((await post(mine(tForm), "/api/dashboard/skills", skills)).status, 200);
       const back = await get(mine(tForm), `/api/dashboard/skills?student_id=${kPrimary}&session_id=${ses}`);
       assert.equal(back.ratings.length, 3);

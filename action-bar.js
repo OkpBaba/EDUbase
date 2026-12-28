@@ -41,9 +41,8 @@
   const setStatus = (text) => { if (state.status) state.status.textContent = text; };
   const refreshSave = () => {
     if (!state.save) return;
-    const form = state.dirty || (state.scope && state.scope.querySelector("form"));
-    const hasForm = Boolean(form) && !form.hidden;
-    state.save.hidden = !hasForm;
+    // Save is offered on every section page; it stays disabled until something on the page has changed.
+    state.save.hidden = false;
     state.save.disabled = !state.dirty || state.pending !== null;
     state.save.setAttribute("aria-busy", String(state.pending !== null));
     state.save.textContent = state.pending ? "Saving…" : "Save";

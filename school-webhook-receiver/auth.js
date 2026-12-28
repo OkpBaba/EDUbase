@@ -48,6 +48,8 @@ const RULES = [
   ["GET", /^\/dashboard\/my-assignments$/, ["teacher"]],
   ["GET", /^\/dashboard\/skills$/, ["teacher"]],
   ["POST", /^\/dashboard\/skills$/, ["teacher"]],
+  ["GET", /^\/dashboard\/(score-ratio|result-comments|subject-results|attendance|term-report)$/, ["teacher"]],
+  ["POST", /^\/dashboard\/(subject-results|attendance)$/, ["teacher"]],
 ];
 
 function roleAllows(role, method, path) {

@@ -1,8 +1,10 @@
 // Which classes and subjects a teacher may work on, and the skills records they keep.
 const TRAITS = {
   psychomotor: ["Handwriting", "Fluency", "Games", "Sports", "Handling tools", "Drawing and painting", "Musical skills"],
-  affective: ["Punctuality", "Neatness", "Honesty", "Politeness", "Cooperation", "Attentiveness", "Leadership", "Self-control"],
+  affective: ["Neatness", "Honesty", "Politeness", "Cooperation", "Attentiveness", "Leadership", "Self-control"],
   physical_health: ["Physical fitness", "Games participation", "Personal hygiene", "Health habits"],
+  punctuality: ["Punctuality"],
+  spirituality: ["Spiritual life", "Moral values", "Religious knowledge"],
 };
 
 async function loadAssignments(pool, schoolId, staffId) {

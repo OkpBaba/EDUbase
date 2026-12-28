@@ -103,7 +103,11 @@
           <p class="menu-group-label">Student records</p>
           <button type="button" class="teacher-menu-tab" role="tab" aria-selected="false" aria-controls="teacherScoreEntryPanel" data-teacher-target="teacherScoreEntryPanel">
             <span class="menu-item-icon" aria-hidden="true">SCO</span>
-            <span class="menu-item-copy"><span>Student score entry</span><small>Enter, review, and update scores</small></span>
+            <span class="menu-item-copy"><span>Subject scores</span><small>CA1, CA2 and exam for a class and subject</small></span>
+          </button>
+          <button type="button" class="teacher-menu-tab" role="tab" aria-selected="false" aria-controls="attendancePanel" data-teacher-target="attendancePanel">
+            <span class="menu-item-icon" aria-hidden="true">ATT</span>
+            <span class="menu-item-copy"><span>Attendance</span><small>Days present and school days open</small></span>
           </button>
           <button type="button" class="teacher-menu-tab" role="tab" aria-selected="false" aria-controls="teacherResultsPanel" data-teacher-target="teacherResultsPanel">
             <span class="menu-item-icon" aria-hidden="true">RES</span>
@@ -111,7 +115,7 @@
           </button>
           <button type="button" class="teacher-menu-tab" role="tab" aria-selected="false" aria-controls="skillsPanel" data-teacher-target="skillsPanel">
             <span class="menu-item-icon" aria-hidden="true">EVA</span>
-            <span class="menu-item-copy"><span>Psychomotor &amp; evaluations</span><small>Record student development ratings</small></span>
+            <span class="menu-item-copy"><span>Skills, punctuality &amp; spirituality</span><small>Ratings and term notes</small></span>
           </button>
         </div>
       </nav>
@@ -313,9 +317,8 @@
           <select id="academicTermFilter"><option value="">Loading terms…</option></select>
         </label>
         <div class="teacher-summary">
-          <article class="card"><span>Assigned classes</span><strong id="teacherClassCount">0</strong></article>
-          <article class="card"><span>Assessments this term</span><strong id="teacherAssessmentCount">0</strong></article>
-          <article class="card"><span>Scores recorded this term</span><strong id="teacherScoreCount">0</strong></article>
+          <article class="card"><span>Classes assigned</span><strong id="teacherClassCount">0</strong></article>
+          <article class="card"><span>Subjects you teach</span><strong id="teacherSubjectCount">0</strong></article>
         </div>
       </section>
       <section class="panel" id="myAssignmentsPanel" data-teacher-section data-roles="teacher">
@@ -378,41 +381,100 @@
       </section>
 
       <section class="panel" id="teacherScoreEntryPanel" data-teacher-section>
-        <h2>Student score entry</h2>
-        <form id="scoreForm" class="profile-form">
-          <h3>Score Entry</h3>
-          <label>Assessment<select name="assessment_id" id="scoreAssessment" required></select></label>
-          <label>Student<select name="student_id" id="scoreStudent" required></select></label>
-          <label id="scoreStaffLabel" data-roles="owner admin">Recorded by<select name="recorded_by_staff_id" id="scoreStaff" required></select></label>
-          <label>Score<input name="score" type="number" min="0" step="0.01" required /></label>
-          <label>Grade (optional correction)<input name="grade_override" id="scoreGrade" maxlength="12" placeholder="Calculated automatically" /></label>
-          <label>Teacher comment<textarea name="remark" id="scoreRemark" maxlength="500" placeholder="A suggested comment will be added automatically"></textarea></label>
-          <button id="saveScoreButton" type="submit">Save score and evaluation</button>
-          <button id="cancelScoreEdit" class="secondary hidden" type="button">Cancel edit</button>
+        <h2>Enter subject scores</h2>
+        <p class="muted">Choose the term, class and subject. Only pupils enrolled in that subject are listed. Enter CA1, CA2 and exam. The total, grade and comment are worked out for you; you can edit the comment.</p>
+        <div class="profile-form">
+          <label>Term<select id="entrySession"></select></label>
+          <label>Class<select id="entryClass"></select></label>
+          <label>Subject<select id="entrySubject"></select></label>
+        </div>
+        <p id="entryRatioText" class="results-summary" aria-live="polite"></p>
+        <form id="scoreEntryForm" class="profile-form">
+          <div class="table-wrap"><table class="score-entry-table">
+            <thead><tr><th>Pupil</th><th>CA1</th><th>CA2</th><th>Exam</th><th>Total</th><th>Grade</th><th>Comment</th></tr></thead>
+            <tbody id="scoreEntryBody"><tr><td colspan="7" class="muted">Choose a class and subject to load pupils.</td></tr></tbody>
+          </table></div>
+          <button id="saveScoreEntry" type="submit">Save scores</button>
         </form>
-        <p id="scoreMessage" class="profile-message" aria-live="polite"></p>
-        <p id="scoreSuggestion" class="results-summary" aria-live="polite"></p>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Student</th><th>Assessment / term</th><th>Score</th><th>Grade</th><th>Teacher comment</th><th></th></tr></thead>
-          <tbody id="scoresBody"><tr><td colspan="6" class="muted">No scores loaded.</td></tr></tbody>
-        </table></div>
+        <p id="scoreEntryMessage" class="profile-message" aria-live="polite"></p>
+      </section>
+
+      <section class="panel" id="attendancePanel" data-teacher-section data-roles="owner admin teacher">
+        <h2>Attendance</h2>
+        <p class="muted">For each pupil in your class, enter how many times school was open this term and how many times the pupil was present. Only the class teacher records attendance.</p>
+        <div class="profile-form">
+          <label>Term<select id="attendanceSession"></select></label>
+          <label>Class<select id="attendanceClass"></select></label>
+        </div>
+        <form id="attendanceForm" class="profile-form">
+          <div class="table-wrap"><table>
+            <thead><tr><th>Pupil</th><th>Times school opened</th><th>Times present</th></tr></thead>
+            <tbody id="attendanceBody"><tr><td colspan="3" class="muted">Choose a class and term to load pupils.</td></tr></tbody>
+          </table></div>
+          <button type="submit">Save attendance</button>
+        </form>
+        <p id="attendanceMessage" class="profile-message" aria-live="polite"></p>
       </section>
 
       <section class="panel" id="teacherResultsPanel" data-teacher-section>
         <h2>View results &amp; comments</h2>
-        <p class="muted">Review term grades and teacher comments for students in your assigned form classes. School-wide printable and exportable reports are available to owners and admins.</p>
+        <p class="muted">Term report for one pupil: subject results, attendance, and skills ratings.</p>
         <form id="resultsForm" class="profile-form">
-          <label>Student<select name="student_id" id="resultsStudent" required></select></label>
-          <label><span id="resultsSessionLabelText">Session (optional)</span><select name="session_id" id="resultsSession"></select></label>
-          <button type="submit">View Results</button>
+          <label>Pupil<select id="resultsStudent" required></select></label>
+          <label>Term<select id="resultsSession" required></select></label>
+          <button type="submit">View term report</button>
         </form>
         <p id="resultsSummary" class="results-summary" aria-live="polite"></p>
         <div class="table-wrap"><table>
-          <thead><tr><th>Session</th><th>Subject</th><th>Assessment</th><th>Score</th><th>Percent</th><th>Grade</th><th>Remark</th></tr></thead>
-          <tbody id="resultsBody"><tr><td colspan="7" class="muted">Select a student to view results.</td></tr></tbody>
+          <thead><tr><th>Subject</th><th>CA1</th><th>CA2</th><th>Exam</th><th>Total</th><th>Grade</th><th>Comment</th></tr></thead>
+          <tbody id="resultsBody"><tr><td colspan="7" class="muted">Select a pupil and term to view the report.</td></tr></tbody>
+        </table></div>
+        <p id="reportAttendance" class="results-summary"></p>
+        <p id="reportSkills" class="results-summary"></p>
+      </section>
+
+      <section class="panel" id="scoreRatioPanel" data-roles="owner admin">
+        <h2>Score ratios</h2>
+        <p class="muted">Set the maximum mark for each part. The three must add up to 100. Teachers enter each part up to its maximum.</p>
+        <form id="scoreRatioForm" class="profile-form">
+          <label>CA1 maximum<input name="ca1" type="number" min="1" max="100" step="1" required /></label>
+          <label>CA2 maximum<input name="ca2" type="number" min="1" max="100" step="1" required /></label>
+          <label>Exam maximum<input name="exam" type="number" min="1" max="100" step="1" required /></label>
+          <p id="scoreRatioTotal" class="results-summary" aria-live="polite"></p>
+          <button type="submit">Save score ratios</button>
+        </form>
+        <p id="scoreRatioMessage" class="profile-message" aria-live="polite"></p>
+      </section>
+
+      <section class="panel" id="commentBankPanel" data-roles="owner admin">
+        <h2>Result comments</h2>
+        <p class="muted">Create the comments teachers can choose from. A comment with a minimum percentage is suggested for totals at or above it. Comments without a minimum are general.</p>
+        <form id="commentForm" class="profile-form">
+          <label>Comment<input name="comment_text" maxlength="160" required /></label>
+          <label>Minimum total (optional)<input name="min_percentage" type="number" min="0" max="100" step="1" /></label>
+          <button type="submit">Add comment</button>
+        </form>
+        <p id="commentMessage" class="profile-message" aria-live="polite"></p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Comment</th><th>Suggested from</th><th></th></tr></thead>
+          <tbody id="commentBankBody"><tr><td colspan="3" class="muted">No comments yet.</td></tr></tbody>
         </table></div>
       </section>
 
+      <section class="panel" id="enrolmentPanel" data-roles="owner admin">
+        <h2>Subject enrolment</h2>
+        <p class="muted">Choose which pupils of a class take each subject this term. Teachers can only enter scores for pupils listed here.</p>
+        <div class="profile-form">
+          <label>Term<select id="enrolSession"></select></label>
+          <label>Class<select id="enrolClass"></select></label>
+          <label>Subject<select id="enrolSubject"></select></label>
+        </div>
+        <form id="enrolmentForm" class="profile-form">
+          <div id="enrolmentList" class="enrol-list"><p class="muted">Choose a term, class and subject.</p></div>
+          <button type="submit">Save enrolment</button>
+        </form>
+        <p id="enrolmentMessage" class="profile-message" aria-live="polite"></p>
+      </section>
       <section class="panel" data-roles="owner admin">
         <h2>Question Bank</h2>
         <form id="questionForm" class="profile-form">
@@ -794,6 +856,7 @@
   <script src="/branding.js"></script>
   <script src="/routes.js"></script>
   <script src="/action-bar.js"></script>
+  <script src="/results-entry.js"></script>
   <script src="/script.js"></script>
 </body>
 </html>

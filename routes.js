@@ -16,6 +16,7 @@ const TEACHER_PAGES = {
   dashboard: { panel: "teacherDashboardPanel", label: "Dashboard" },
   assignments: { panel: "myAssignmentsPanel", label: "My classes" },
   "score-entry": { panel: "teacherScoreEntryPanel", label: "Enter scores" },
+  attendance: { panel: "attendancePanel", label: "Attendance" },
   results: { panel: "teacherResultsPanel", label: "Student results" },
   skills: { panel: "skillsPanel", label: "Skills & conduct" },
 };

@@ -464,3 +464,8 @@ body.locked .topbar, body.locked main, body.locked .container { visibility: hidd
 .action-bar-status { color: var(--muted); font-size: 0.9rem; min-height: 1.2em; }
 #actionSaveBtn:disabled { opacity: 0.55; cursor: not-allowed; }
 #actionSaveBtn[aria-busy="true"] { cursor: progress; }
+
+/* Subject score entry, attendance and enrolment */
+.score-entry-table input[type="number"] { width: 5.5rem; }
+.score-entry-table textarea { width: 16rem; min-width: 12rem; }
+.enrol-list { display: grid; gap: 0.4rem; max-height: 320px; overflow: auto; padding: 0.25rem 0; }

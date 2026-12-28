@@ -15,7 +15,7 @@ test("only the frontend files are served", async () => {
       "/", "/login", "/login.js", "/dashboard", "/index.html", "/script.js", "/styles.css",
       "/branding.js", "/school-home.js", "/platform", "/platform.js", "/platform/school",
       "/school.js", "/school/demo", "/school/demo/home",
-      "/routes.js", "/action-bar.js", "/dashboard/students", "/dashboard/academics/score-entry",
+      "/routes.js", "/action-bar.js", "/results-entry.js", "/dashboard/students", "/dashboard/academics/score-entry",
     ]) {
       assert.equal((await fetch(base + file)).status, 200, file);
     }
