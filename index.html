@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>EDUBASE — School Owner Payment & Store Desk</title>
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="/styles.css" />
 </head>
 <body class="locked">
   <header class="topbar no-print">
@@ -17,7 +17,6 @@
       </div>
     </div>
     <div class="actions">
-      <button id="returnToMenuBtn" class="secondary hidden" type="button">Back to menu</button>
       <input id="searchInput" class="hidden" type="search" placeholder="Search reference or payer..." />
       <span id="actorBadge" class="badge"></span>
       <button id="signOutBtn" class="secondary" type="button">Sign out</button>
@@ -26,6 +25,12 @@
   </header>
 
   <main class="container no-print">
+    <div id="actionBar" class="action-bar" role="toolbar" aria-label="Section actions" hidden>
+      <button id="actionBackBtn" class="secondary" type="button">← Back to previous menu</button>
+      <h2 id="actionBarTitle" class="action-bar-title"></h2>
+      <span id="actionSaveStatus" class="action-bar-status" role="status" aria-live="polite"></span>
+      <button id="actionSaveBtn" type="button" hidden>Save</button>
+    </div>
     <details id="mainDashboardMenu" class="dashboard-menu">
       <summary>Menu</summary>
       <nav class="dashboard-menu-items" role="tablist" aria-label="Dashboard sections">
@@ -114,7 +119,7 @@
 
     <section id="menuHome" class="dashboard-view menu-home" aria-labelledby="menuHomeTitle">
       <h2 id="menuHomeTitle" tabindex="-1">What would you like to do?</h2>
-      <p>Open the menu above and choose a section. When you are finished, use <strong>Back to menu</strong> to return here.</p>
+      <p>Open the menu above and choose a section. When you are finished, use <strong>Back to previous menu</strong> at the top to return here.</p>
     </section>
     <section id="teacherMenuHome" class="dashboard-view menu-home hidden" aria-labelledby="teacherMenuHomeTitle">
       <h2 id="teacherMenuHomeTitle" tabindex="-1">Teacher dashboard</h2>
@@ -786,7 +791,9 @@
     </div>
   </section>
 
-  <script src="branding.js"></script>
-  <script src="script.js"></script>
+  <script src="/branding.js"></script>
+  <script src="/routes.js"></script>
+  <script src="/action-bar.js"></script>
+  <script src="/script.js"></script>
 </body>
 </html>

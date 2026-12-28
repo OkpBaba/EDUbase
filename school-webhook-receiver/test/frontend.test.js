@@ -15,6 +15,7 @@ test("only the frontend files are served", async () => {
       "/", "/login", "/login.js", "/dashboard", "/index.html", "/script.js", "/styles.css",
       "/branding.js", "/school-home.js", "/platform", "/platform.js", "/platform/school",
       "/school.js", "/school/demo", "/school/demo/home",
+      "/routes.js", "/action-bar.js", "/dashboard/students", "/dashboard/academics/score-entry",
     ]) {
       assert.equal((await fetch(base + file)).status, 200, file);
     }
@@ -40,4 +41,24 @@ test("dashboard escapes payment data before inserting it as HTML", () => {
   for (const raw of ["<td>${t.payer_name", "<code>${t.payment_reference}", "<td>${it.name}", 'value="${item.name']) {
     assert.equal(script.includes(raw), false, raw);
   }
+});
+
+test("each dashboard section has an address and the action bar is wired", () => {
+  const routes = fs.readFileSync(path.join(__dirname, "../../routes.js"), "utf8");
+  const context = {};
+  require("node:vm").runInNewContext(routes + "\n;this.parse = parseDashboardPath; this.pathFor = dashboardPathFor;", context);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.parse("/dashboard/students"))), { section: "students", page: null });
+  assert.deepEqual(JSON.parse(JSON.stringify(context.parse("/dashboard/academics/score-entry"))), { section: "academics", page: "score-entry" });
+  assert.equal(context.parse("/dashboard/academics/unknown").section, null, "unknown teacher page goes to the menu");
+  assert.equal(context.parse("/dashboard/nope").section, null, "unknown section goes to the menu");
+  assert.equal(context.pathFor("payments"), "/dashboard/payments");
+  const html = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
+  for (const id of ["actionBar", "actionBackBtn", "actionSaveBtn", "actionSaveStatus", "actionBarTitle"]) {
+    assert.match(html, new RegExp(`id="${id}"`), id);
+  }
+  assert.match(html, /Back to previous menu/);
+  assert.match(html, /<script src="\/routes.js"><\/script>[\s\S]*<script src="\/action-bar.js"><\/script>[\s\S]*<script src="\/script.js">/);
+  assert.match(html, /href="\/styles.css"/, "stylesheet uses an absolute path so nested dashboard addresses load it");
+  const script = fs.readFileSync(path.join(__dirname, "../../script.js"), "utf8");
+  assert.doesNotMatch(script, /returnToMenu|openDashboardView|openTeacherDashboardSection/, "old in-place menu functions are gone");
 });

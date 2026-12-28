@@ -29,73 +29,104 @@ const ROLE_TABS = {
   teacher: ["academicsView"],
 };
 
-function returnToMenu() {
+// Each section opens on its own address. The browser's back and forward buttons and the action bar both work with them.
+function showMenuHome() {
   document.querySelectorAll(".dashboard-view").forEach((view) => view.classList.add("hidden"));
   const homeId = currentRole === "teacher" ? "teacherMenuHome" : "menuHome";
   document.getElementById(homeId).classList.remove("hidden");
-  document.querySelectorAll(".dashboard-tab").forEach((tab) => {
-    tab.classList.remove("active");
-    tab.setAttribute("aria-selected", "false");
-  });
-  document.querySelectorAll(".teacher-menu-tab").forEach((tab) => {
+  document.querySelectorAll(".dashboard-tab, .teacher-menu-tab").forEach((tab) => {
     tab.classList.remove("active");
     tab.setAttribute("aria-selected", "false");
   });
   document.querySelectorAll(".dashboard-menu").forEach((menu) => { menu.open = false; });
-  const backButton = document.getElementById("returnToMenuBtn");
-  backButton.textContent = currentRole === "teacher" ? "Back to teacher dashboard" : "Back to menu";
-  backButton.classList.add("hidden");
   document.getElementById("searchInput").classList.add("hidden");
   document.getElementById("refreshBtn").classList.add("hidden");
+  EdubaseActionBar.hide();
   document.getElementById(currentRole === "teacher" ? "teacherMenuHomeTitle" : "menuHomeTitle").focus();
 }
 
-function openDashboardView(button) {
-  const viewId = button.dataset.view;
+function renderRoute(pathname) {
+  const { section, page } = parseDashboardPath(pathname);
+  if (!section) {
+    if (pathname !== "/dashboard") history.replaceState({}, "", "/dashboard");
+    return showMenuHome();
+  }
+  const isTeacher = currentRole === "teacher";
+  const info = DASH_SECTIONS[section];
+  const view = document.getElementById(info.view);
+  const allowed = ROLE_TABS[currentRole];
+  const roles = view.dataset.roles ? view.dataset.roles.split(" ") : null;
+  const teacherAllowed = !isTeacher || section === "academics";
+  if ((allowed && !allowed.includes(info.view)) || (roles && !roles.includes(currentRole)) || !teacherAllowed) {
+    history.replaceState({}, "", "/dashboard");
+    return showMenuHome();
+  }
+  const teacherPage = isTeacher ? (page || "dashboard") : null;
   document.getElementById("menuHome").classList.add("hidden");
   document.getElementById("teacherMenuHome").classList.add("hidden");
-  document.querySelectorAll(".dashboard-view").forEach((view) => {
-    view.classList.toggle("hidden", view.id !== viewId);
+  document.querySelectorAll(".dashboard-view").forEach((node) => {
+    node.classList.toggle("hidden", node.id !== info.view);
   });
+  let scope = view;
+  let label = info.label;
+  if (isTeacher) {
+    const target = document.getElementById(TEACHER_PAGES[teacherPage].panel);
+    document.querySelectorAll("[data-teacher-section]").forEach((node) => node.classList.toggle("hidden", node !== target));
+    document.querySelectorAll(".teacher-menu-tab").forEach((tab) => {
+      const selected = tab.dataset.teacherTarget === target.id;
+      tab.classList.toggle("active", selected);
+      tab.setAttribute("aria-selected", String(selected));
+    });
+    scope = target;
+    label = `${info.label} · ${TEACHER_PAGES[teacherPage].label}`;
+  }
   document.querySelectorAll(".dashboard-tab").forEach((tab) => {
-    const selected = tab === button;
+    const selected = tab.dataset.view === info.view;
     tab.classList.toggle("active", selected);
     tab.setAttribute("aria-selected", String(selected));
   });
   document.querySelectorAll(".dashboard-menu").forEach((menu) => { menu.open = false; });
-  const backButton = document.getElementById("returnToMenuBtn");
-  backButton.textContent = "Back to menu";
-  backButton.classList.remove("hidden");
-  document.getElementById("searchInput").classList.toggle("hidden", viewId !== "paymentsView");
-  document.getElementById("refreshBtn").classList.toggle("hidden", viewId !== "paymentsView");
-  const view = document.getElementById(viewId);
-  view.setAttribute("tabindex", "-1");
-  view.focus();
+  document.getElementById("searchInput").classList.toggle("hidden", section !== "payments");
+  document.getElementById("refreshBtn").classList.toggle("hidden", section !== "payments");
+  EdubaseActionBar.show({ label, scope, parent: "/dashboard" });
+  scope.setAttribute("tabindex", "-1");
+  scope.focus();
+  loadSection(info.view, teacherPage);
 }
 
-function openTeacherDashboardSection(button) {
-  const target = document.getElementById(button.dataset.teacherTarget);
-  document.getElementById("menuHome").classList.add("hidden");
-  document.getElementById("teacherMenuHome").classList.add("hidden");
-  document.querySelectorAll(".dashboard-view").forEach((view) => {
-    view.classList.toggle("hidden", view.id !== "academicsView");
-  });
-  document.querySelectorAll("[data-teacher-section]").forEach((section) => {
-    section.classList.toggle("hidden", section !== target);
-  });
-  document.querySelectorAll(".teacher-menu-tab").forEach((tab) => {
-    const selected = tab === button;
-    tab.classList.toggle("active", selected);
-    tab.setAttribute("aria-selected", String(selected));
-  });
-  document.querySelectorAll(".dashboard-menu").forEach((menu) => { menu.open = false; });
-  const backButton = document.getElementById("returnToMenuBtn");
-  backButton.textContent = "Back to teacher dashboard";
-  backButton.classList.remove("hidden");
-  document.getElementById("searchInput").classList.add("hidden");
-  document.getElementById("refreshBtn").classList.add("hidden");
-  target.setAttribute("tabindex", "-1");
-  target.focus();
+function navigateTo(path, { replace = false, skipRemember = false } = {}) {
+  if (!skipRemember && location.pathname !== path && EdubaseActionBar.hasUnsaved()
+    && !window.confirm("You have unsaved changes. Leave this page without saving?")) {
+    return;
+  }
+  if (replace) history.replaceState({}, "", path);
+  else if (location.pathname !== path) history.pushState({}, "", path);
+  if (!skipRemember) EdubaseActionBar.remember(path);
+  renderRoute(path);
+}
+
+async function loadSection(viewId, teacherPage) {
+  if (viewId === "studentsView") {
+    await Promise.all([loadClasses(), loadStudents()]);
+  } else if (viewId === "classesView") {
+    await loadClasses();
+  } else if (viewId === "inventoryView") {
+    try {
+      await loadInventoryItems();
+    } catch (err) {
+      document.getElementById("inventoryMessage").textContent = `Could not load inventory: ${err.message}`;
+    }
+  } else if (viewId === "staffView") {
+    await loadStaff();
+  } else if (viewId === "ledgerView") {
+    await loadLedger();
+  } else if (viewId === "academicsView") {
+    await loadAcademics();
+  } else if (viewId === "reportsView") {
+    await loadReports();
+  } else if (viewId === "signInView") {
+    await loadSignInPage();
+  }
 }
 
 function applyRole(actor) {
@@ -116,14 +147,25 @@ function applyRole(actor) {
     category.classList.toggle("hidden", !category.querySelector(".dashboard-tab:not(.hidden), .teacher-menu-tab:not(.hidden)"));
   });
   document.getElementById("resultsSessionLabelText").textContent = isTeacher ? "Academic term" : "Session (optional)";
-  returnToMenu();
+  renderRoute(location.pathname);
 }
 
-document.getElementById("returnToMenuBtn").addEventListener("click", returnToMenu);
+EdubaseActionBar.init({
+  bar: document.getElementById("actionBar"),
+  title: document.getElementById("actionBarTitle"),
+  back: document.getElementById("actionBackBtn"),
+  save: document.getElementById("actionSaveBtn"),
+  status: document.getElementById("actionSaveStatus"),
+  parent: "/dashboard",
+  navigate: (path) => navigateTo(path, { skipRemember: true }),
+});
+window.addEventListener("popstate", () => {
+  EdubaseActionBar.clearDirty();
+  renderRoute(location.pathname);
+});
 document.querySelectorAll(".teacher-menu-tab").forEach((button) => {
-  button.addEventListener("click", async () => {
-    openTeacherDashboardSection(button);
-    await loadAcademics();
+  button.addEventListener("click", () => {
+    navigateTo(dashboardPathFor("academics", teacherPageForPanel(button.dataset.teacherTarget)));
   });
 });
 
@@ -1636,30 +1678,7 @@ document.getElementById("resultsForm").addEventListener("submit", async (event) 
 });
 
 document.querySelectorAll(".dashboard-tab").forEach((button) => {
-  button.addEventListener("click", async () => {
-    openDashboardView(button);
-    if (button.dataset.view === "studentsView") {
-      await Promise.all([loadClasses(), loadStudents()]);
-    } else if (button.dataset.view === "classesView") {
-      await loadClasses();
-    } else if (button.dataset.view === "inventoryView") {
-      try {
-        await loadInventoryItems();
-      } catch (err) {
-        document.getElementById("inventoryMessage").textContent = `Could not load inventory: ${err.message}`;
-      }
-    } else if (button.dataset.view === "staffView") {
-      await loadStaff();
-    } else if (button.dataset.view === "ledgerView") {
-      await loadLedger();
-    } else if (button.dataset.view === "academicsView") {
-      await loadAcademics();
-    } else if (button.dataset.view === "reportsView") {
-      await loadReports();
-    } else if (button.dataset.view === "signInView") {
-      await loadSignInPage();
-    }
-  });
+  button.addEventListener("click", () => navigateTo(dashboardPathFor(dashboardSectionForView(button.dataset.view))));
 });
 
 const PAGE_EDITOR_CONFIGS = [

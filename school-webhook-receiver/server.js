@@ -2585,9 +2585,15 @@ for (const [route, file] of [
   ["/school.js", "school.js"],
   ["/school-home.js", "school-home.js"],
   ["/branding.js", "branding.js"],
+  ["/routes.js", "routes.js"],
+  ["/action-bar.js", "action-bar.js"],
 ]) {
   app.get(route, (req, res) => res.sendFile(path.join(FRONTEND_DIR, file)));
 }
+
+// Each dashboard section has its own address (/dashboard/students, /dashboard/academics/score-entry).
+// The page itself is the same dashboard file; the browser script opens the right section.
+app.get(/^\/dashboard\/.+$/, (req, res) => res.sendFile(path.join(FRONTEND_DIR, "index.html")));
 
 // Read-only ledger endpoint for the dashboard
 app.get("/api/dashboard/tickets", async (req, res) => {

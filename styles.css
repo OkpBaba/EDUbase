@@ -456,3 +456,11 @@ body.locked .topbar, body.locked main, body.locked .container { visibility: hidd
 .school-home-intro { margin: 2rem auto; max-width: 65ch; line-height: 1.7; white-space: pre-wrap; }
 .school-home-footer { padding: 1rem; border-top: 1px solid var(--border); color: var(--muted); text-align: center; }
 .portal-footer { padding: 0.75rem 1.25rem; color: var(--muted); text-align: center; font-size: 0.8rem; }
+
+/* Top action bar on section pages: Back to previous menu, section title, Save. */
+.action-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-bottom: 1rem; padding: 0.75rem 1rem; border: 1px solid var(--border); border-radius: 12px; background: var(--panel, rgba(255, 255, 255, 0.03)); position: sticky; top: 0; z-index: 5; }
+.action-bar[hidden], #actionSaveBtn[hidden] { display: none !important; }
+.action-bar-title { margin: 0; flex: 1 1 auto; font-size: 1.1rem; }
+.action-bar-status { color: var(--muted); font-size: 0.9rem; min-height: 1.2em; }
+#actionSaveBtn:disabled { opacity: 0.55; cursor: not-allowed; }
+#actionSaveBtn[aria-busy="true"] { cursor: progress; }
