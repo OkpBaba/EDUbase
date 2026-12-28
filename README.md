@@ -48,10 +48,10 @@ supports a title, tagline, logo, main/background/text colours, a built-in font c
 also has a welcome message. Logos must use a full `https://` address. Only display settings are public; keys and secrets are
 never included in page responses.
 
-Teachers see their assigned classes and can choose a school term to enter scores and student evaluations. Scores receive
-an automatic grade and suggested comment using the WAEC scale by default; owners and admins can configure custom grade
-bands and comments, and teachers can review or override the grade and comment. Only owners and admins can view, export,
-or print school reports.
+Teachers use the **Teacher dashboard** menu to choose an academic term, see their assigned classes, enter scores, review
+student results and comments, and record psychomotor and other evaluations. Scores receive an automatic grade and suggested
+comment using the WAEC scale by default; owners and admins can configure custom grade bands and comments, and teachers can
+review or override the grade and comment. Only owners and admins can view, export, or print school-wide reports.
 
 Sessions last 12 hours and end on sign out. A new school admin key signs out anyone using the old one.
 
@@ -60,7 +60,7 @@ Sessions last 12 hours and end on sign out. A new school admin key signs out any
 | owner, admin | Everything (only an owner can manage owners) |
 | bursar | Payments, receipts, students, ledger |
 | storekeeper | Payments (view), store issuance |
-| teacher | Assessments, scores, question bank |
+| teacher | Assigned-class scores and evaluations; assigned students' academic results |
 
 ## Webhooks
 Each school points its provider at `https://<school address>/webhooks/moniepoint`.

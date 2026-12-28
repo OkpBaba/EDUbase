@@ -118,7 +118,8 @@ button.secondary, .button.secondary {
 .menu-category { display: grid; gap: 0.2rem; }
 .menu-category + .menu-category { padding-top: 0.35rem; border-top: 1px solid var(--border); }
 .menu-group-label { margin: 0; padding: 0.25rem 0.65rem; color: var(--gold); font-size: 0.7rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
-.dashboard-menu-items .dashboard-tab {
+.dashboard-menu-items .dashboard-tab,
+.dashboard-menu-items .teacher-menu-tab {
   display: flex;
   align-items: center;
   gap: 0.7rem;
@@ -130,13 +131,17 @@ button.secondary, .button.secondary {
   color: var(--text);
   text-align: left;
 }
-.dashboard-menu-items .dashboard-tab:hover { background: var(--gold-soft); border-color: var(--gold-border); }
-.dashboard-menu-items .dashboard-tab.active { background: var(--gold); color: var(--accent-text); }
+.dashboard-menu-items .dashboard-tab:hover,
+.dashboard-menu-items .teacher-menu-tab:hover { background: var(--gold-soft); border-color: var(--gold-border); }
+.dashboard-menu-items .dashboard-tab.active,
+.dashboard-menu-items .teacher-menu-tab.active { background: var(--gold); color: var(--accent-text); }
 .menu-item-icon { display: grid; place-items: center; flex: 0 0 2.25rem; height: 2.25rem; border: 1px solid var(--border); border-radius: 8px; color: var(--gold); font-size: 0.62rem; font-weight: 800; }
-.dashboard-tab.active .menu-item-icon { border-color: rgba(17, 17, 17, 0.28); color: var(--accent-text); }
+.dashboard-tab.active .menu-item-icon,
+.teacher-menu-tab.active .menu-item-icon { border-color: rgba(17, 17, 17, 0.28); color: var(--accent-text); }
 .menu-item-copy { display: grid; gap: 0.15rem; }
 .menu-item-copy small { color: var(--muted); font-size: 0.72rem; font-weight: 400; }
-.dashboard-tab.active .menu-item-copy small { color: rgba(17, 17, 17, 0.75); }
+.dashboard-tab.active .menu-item-copy small,
+.teacher-menu-tab.active .menu-item-copy small { color: rgba(17, 17, 17, 0.75); }
 .dashboard-view { display: grid; gap: 1.25rem; }
 .menu-home {
   align-content: start;

@@ -26,7 +26,7 @@
   </header>
 
   <main class="container no-print">
-    <details class="dashboard-menu">
+    <details id="mainDashboardMenu" class="dashboard-menu">
       <summary>Menu</summary>
       <nav class="dashboard-menu-items" role="tablist" aria-label="Dashboard sections">
         <div class="menu-category" role="group" aria-label="School">
@@ -72,9 +72,45 @@
       </nav>
     </details>
 
+    <details id="teacherDashboardMenu" class="dashboard-menu hidden">
+      <summary>Teacher dashboard</summary>
+      <nav class="dashboard-menu-items" role="tablist" aria-label="Teacher dashboard sections">
+        <div class="menu-category" role="group" aria-label="My teaching">
+          <p class="menu-group-label">My teaching</p>
+          <button type="button" class="teacher-menu-tab" role="tab" aria-selected="false" aria-controls="teacherDashboardPanel" data-teacher-target="teacherDashboardPanel">
+            <span class="menu-item-icon" aria-hidden="true">TERM</span>
+            <span class="menu-item-copy"><span>Academic term</span><small>Choose the term for your records</small></span>
+          </button>
+          <button type="button" class="teacher-menu-tab" role="tab" aria-selected="false" aria-controls="myAssignmentsPanel" data-teacher-target="myAssignmentsPanel">
+            <span class="menu-item-icon" aria-hidden="true">CLS</span>
+            <span class="menu-item-copy"><span>Classes assigned to you</span><small>See your classes and subjects</small></span>
+          </button>
+        </div>
+        <div class="menu-category" role="group" aria-label="Student records">
+          <p class="menu-group-label">Student records</p>
+          <button type="button" class="teacher-menu-tab" role="tab" aria-selected="false" aria-controls="teacherScoreEntryPanel" data-teacher-target="teacherScoreEntryPanel">
+            <span class="menu-item-icon" aria-hidden="true">SCO</span>
+            <span class="menu-item-copy"><span>Student score entry</span><small>Enter, review, and update scores</small></span>
+          </button>
+          <button type="button" class="teacher-menu-tab" role="tab" aria-selected="false" aria-controls="teacherResultsPanel" data-teacher-target="teacherResultsPanel">
+            <span class="menu-item-icon" aria-hidden="true">RES</span>
+            <span class="menu-item-copy"><span>View results &amp; comments</span><small>Review student grades and remarks</small></span>
+          </button>
+          <button type="button" class="teacher-menu-tab" role="tab" aria-selected="false" aria-controls="skillsPanel" data-teacher-target="skillsPanel">
+            <span class="menu-item-icon" aria-hidden="true">EVA</span>
+            <span class="menu-item-copy"><span>Psychomotor &amp; evaluations</span><small>Record student development ratings</small></span>
+          </button>
+        </div>
+      </nav>
+    </details>
+
     <section id="menuHome" class="dashboard-view menu-home" aria-labelledby="menuHomeTitle">
       <h2 id="menuHomeTitle" tabindex="-1">What would you like to do?</h2>
       <p>Open the menu above and choose a section. When you are finished, use <strong>Back to menu</strong> to return here.</p>
+    </section>
+    <section id="teacherMenuHome" class="dashboard-view menu-home hidden" aria-labelledby="teacherMenuHomeTitle">
+      <h2 id="teacherMenuHomeTitle" tabindex="-1">Teacher dashboard</h2>
+      <p>Choose a menu item to work with your academic term, assigned classes, student scores, results, or evaluations.</p>
     </section>
 
     <div id="paymentsView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="paymentsMenuItem">
@@ -225,8 +261,8 @@
 
     <section id="academicsView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="academicsMenuItem">
       <p id="academicsLoadMessage" class="profile-message" aria-live="polite"></p>
-      <section class="panel" id="teacherDashboardPanel" data-roles="teacher">
-        <h2>Teacher dashboard</h2>
+      <section class="panel" id="teacherDashboardPanel" data-teacher-section data-roles="teacher">
+        <h2>Academic term</h2>
         <p class="muted">Choose a school term to enter scores and student evaluations for your assigned classes.</p>
         <label class="term-filter">Academic term
           <select id="academicTermFilter"><option value="">Loading terms…</option></select>
@@ -237,8 +273,8 @@
           <article class="card"><span>Scores recorded this term</span><strong id="teacherScoreCount">0</strong></article>
         </div>
       </section>
-      <section class="panel" id="myAssignmentsPanel" data-roles="teacher">
-        <h2>My classes</h2>
+      <section class="panel" id="myAssignmentsPanel" data-teacher-section data-roles="teacher">
+        <h2>Classes assigned to you</h2>
         <p id="myAssignmentsText" class="muted">Loading…</p>
       </section>
       <section class="panel" data-roles="owner admin">
@@ -296,8 +332,8 @@
         </table></div>
       </section>
 
-      <section class="panel">
-        <h2>Record Student Score</h2>
+      <section class="panel" id="teacherScoreEntryPanel" data-teacher-section>
+        <h2>Student score entry</h2>
         <form id="scoreForm" class="profile-form">
           <h3>Score Entry</h3>
           <label>Assessment<select name="assessment_id" id="scoreAssessment" required></select></label>
@@ -317,11 +353,12 @@
         </table></div>
       </section>
 
-      <section class="panel">
-        <h2>Student Results</h2>
+      <section class="panel" id="teacherResultsPanel" data-teacher-section>
+        <h2>View results &amp; comments</h2>
+        <p class="muted">Review term grades and teacher comments for students in your assigned form classes. School-wide printable and exportable reports are available to owners and admins.</p>
         <form id="resultsForm" class="profile-form">
           <label>Student<select name="student_id" id="resultsStudent" required></select></label>
-          <label>Session (optional)<select name="session_id" id="resultsSession"></select></label>
+          <label><span id="resultsSessionLabelText">Session (optional)</span><select name="session_id" id="resultsSession"></select></label>
           <button type="submit">View Results</button>
         </form>
         <p id="resultsSummary" class="results-summary" aria-live="polite"></p>
@@ -356,8 +393,8 @@
         </table></div>
       </section>
 
-      <section class="panel" id="skillsPanel" data-roles="owner admin teacher">
-        <h2>Student evaluation</h2>
+      <section class="panel" id="skillsPanel" data-teacher-section data-roles="owner admin teacher">
+        <h2>Psychomotor &amp; student evaluations</h2>
         <p class="muted">Record psychomotor, affective, and physical/health ratings (1 = poor, 5 = excellent), plus strengths and comments for the selected term.</p>
         <form id="skillsForm" class="profile-form">
           <label>Class<select id="skillsClass"></select></label>

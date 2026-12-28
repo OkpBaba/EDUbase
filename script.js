@@ -30,21 +30,29 @@ const ROLE_TABS = {
 
 function returnToMenu() {
   document.querySelectorAll(".dashboard-view").forEach((view) => view.classList.add("hidden"));
-  document.getElementById("menuHome").classList.remove("hidden");
+  const homeId = currentRole === "teacher" ? "teacherMenuHome" : "menuHome";
+  document.getElementById(homeId).classList.remove("hidden");
   document.querySelectorAll(".dashboard-tab").forEach((tab) => {
     tab.classList.remove("active");
     tab.setAttribute("aria-selected", "false");
   });
-  document.querySelector(".dashboard-menu").open = false;
-  document.getElementById("returnToMenuBtn").classList.add("hidden");
+  document.querySelectorAll(".teacher-menu-tab").forEach((tab) => {
+    tab.classList.remove("active");
+    tab.setAttribute("aria-selected", "false");
+  });
+  document.querySelectorAll(".dashboard-menu").forEach((menu) => { menu.open = false; });
+  const backButton = document.getElementById("returnToMenuBtn");
+  backButton.textContent = currentRole === "teacher" ? "Back to teacher dashboard" : "Back to menu";
+  backButton.classList.add("hidden");
   document.getElementById("searchInput").classList.add("hidden");
   document.getElementById("refreshBtn").classList.add("hidden");
-  document.getElementById("menuHomeTitle").focus();
+  document.getElementById(currentRole === "teacher" ? "teacherMenuHomeTitle" : "menuHomeTitle").focus();
 }
 
 function openDashboardView(button) {
   const viewId = button.dataset.view;
   document.getElementById("menuHome").classList.add("hidden");
+  document.getElementById("teacherMenuHome").classList.add("hidden");
   document.querySelectorAll(".dashboard-view").forEach((view) => {
     view.classList.toggle("hidden", view.id !== viewId);
   });
@@ -53,8 +61,10 @@ function openDashboardView(button) {
     tab.classList.toggle("active", selected);
     tab.setAttribute("aria-selected", String(selected));
   });
-  document.querySelector(".dashboard-menu").open = false;
-  document.getElementById("returnToMenuBtn").classList.remove("hidden");
+  document.querySelectorAll(".dashboard-menu").forEach((menu) => { menu.open = false; });
+  const backButton = document.getElementById("returnToMenuBtn");
+  backButton.textContent = "Back to menu";
+  backButton.classList.remove("hidden");
   document.getElementById("searchInput").classList.toggle("hidden", viewId !== "paymentsView");
   document.getElementById("refreshBtn").classList.toggle("hidden", viewId !== "paymentsView");
   const view = document.getElementById(viewId);
@@ -62,10 +72,38 @@ function openDashboardView(button) {
   view.focus();
 }
 
+function openTeacherDashboardSection(button) {
+  const target = document.getElementById(button.dataset.teacherTarget);
+  document.getElementById("menuHome").classList.add("hidden");
+  document.getElementById("teacherMenuHome").classList.add("hidden");
+  document.querySelectorAll(".dashboard-view").forEach((view) => {
+    view.classList.toggle("hidden", view.id !== "academicsView");
+  });
+  document.querySelectorAll("[data-teacher-section]").forEach((section) => {
+    section.classList.toggle("hidden", section !== target);
+  });
+  document.querySelectorAll(".teacher-menu-tab").forEach((tab) => {
+    const selected = tab === button;
+    tab.classList.toggle("active", selected);
+    tab.setAttribute("aria-selected", String(selected));
+  });
+  document.querySelectorAll(".dashboard-menu").forEach((menu) => { menu.open = false; });
+  const backButton = document.getElementById("returnToMenuBtn");
+  backButton.textContent = "Back to teacher dashboard";
+  backButton.classList.remove("hidden");
+  document.getElementById("searchInput").classList.add("hidden");
+  document.getElementById("refreshBtn").classList.add("hidden");
+  target.setAttribute("tabindex", "-1");
+  target.focus();
+}
+
 function applyRole(actor) {
   currentRole = actor.role;
   document.body.dataset.role = actor.role;
   document.getElementById("actorBadge").textContent = `${actor.name} · ${actor.role}`;
+  const isTeacher = actor.role === "teacher";
+  document.getElementById("mainDashboardMenu").classList.toggle("hidden", isTeacher);
+  document.getElementById("teacherDashboardMenu").classList.toggle("hidden", !isTeacher);
   const allowed = ROLE_TABS[actor.role];
   document.querySelectorAll(".dashboard-tab").forEach((tab) => {
     tab.classList.toggle("hidden", Boolean(allowed) && !allowed.includes(tab.dataset.view));
@@ -74,11 +112,19 @@ function applyRole(actor) {
     node.classList.toggle("hidden", !node.dataset.roles.split(" ").includes(actor.role));
   });
   document.querySelectorAll(".menu-category").forEach((category) => {
-    category.classList.toggle("hidden", !category.querySelector(".dashboard-tab:not(.hidden)"));
+    category.classList.toggle("hidden", !category.querySelector(".dashboard-tab:not(.hidden), .teacher-menu-tab:not(.hidden)"));
   });
+  document.getElementById("resultsSessionLabelText").textContent = isTeacher ? "Academic term" : "Session (optional)";
+  returnToMenu();
 }
 
 document.getElementById("returnToMenuBtn").addEventListener("click", returnToMenu);
+document.querySelectorAll(".teacher-menu-tab").forEach((button) => {
+  button.addEventListener("click", async () => {
+    openTeacherDashboardSection(button);
+    await loadAcademics();
+  });
+});
 
 document.getElementById("signOutBtn").addEventListener("click", async () => {
   if (session) await fetch("/api/auth/logout", { method: "POST", headers: { "x-session-token": session.token } }).catch(() => {});
@@ -1016,7 +1062,12 @@ function refreshAcademicSelects() {
   populateAcademicSelect("questionStaff", academicData.staff, (item) => `${item.first_name} ${item.last_name} (${item.staff_code})`, "Select staff");
   populateAcademicSelect("scoreStaff", academicData.staff, (item) => `${item.first_name} ${item.last_name} (${item.staff_code})`, "Select staff");
   populateAcademicSelect("scoreStudent", academicData.students, (item) => `${item.admission_number} — ${item.first_name} ${item.last_name}`, "Select student");
-  populateAcademicSelect("resultsStudent", academicData.students, (item) => `${item.admission_number} — ${item.first_name} ${item.last_name}`, "Select student");
+  const resultStudents = currentRole === "teacher"
+    ? academicData.students.filter((student) => myAssignments.assignments.some((assignment) =>
+      assignment.subject_id === null && String(assignment.class_id) === String(student.current_class_id)
+    ))
+    : academicData.students;
+  populateAcademicSelect("resultsStudent", resultStudents, (item) => `${item.admission_number} — ${item.first_name} ${item.last_name}`, "Select student");
   // A teacher's records are always under their own name.
   if (currentRole === "teacher") {
     for (const id of ["assessmentStaff", "questionStaff", "scoreStaff"]) {
