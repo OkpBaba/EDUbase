@@ -45,6 +45,46 @@ function showMenuHome() {
   document.getElementById(currentRole === "teacher" ? "teacherMenuHomeTitle" : "menuHomeTitle").focus();
 }
 
+// Pages in a section that the current role can see. The menu lists only these.
+function visibleSubPages(view, section) {
+  const roleOk = (node) => !node.dataset.roles || node.dataset.roles.split(" ").includes(currentRole);
+  return Object.keys(SUB_PAGES[section]).filter((key) =>
+    Array.from(view.querySelectorAll(`[data-page="${key}"]`)).some(roleOk));
+}
+
+// Shows one page of a section (or all of them) and draws the page menu above it.
+function showSubPage(view, section, pages, subKey) {
+  view.querySelectorAll("[data-page]").forEach((node) => {
+    node.classList.toggle("page-hidden", subKey !== ALL_PAGES && node.dataset.page !== subKey);
+  });
+  let nav = view.querySelector(":scope > .subnav");
+  if (!nav) {
+    nav = document.createElement("nav");
+    nav.className = "subnav";
+    nav.setAttribute("aria-label", "Pages in this section");
+    view.prepend(nav);
+  }
+  const options = [...pages.map((key) => [key, SUB_PAGES[section][key]]), [ALL_PAGES, "Show everything"]];
+  nav.replaceChildren(...options.map(([key, text]) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "subnav-tab";
+    button.textContent = text;
+    const selected = key === subKey;
+    button.classList.toggle("active", selected);
+    if (selected) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+    button.addEventListener("click", () => navigateTo(dashboardPathFor(section, key)));
+    return button;
+  }));
+}
+
+// Teachers see their own pages in the academics section, so the admin page menu is removed there.
+function clearSubPages(view) {
+  view.querySelectorAll("[data-page]").forEach((node) => node.classList.remove("page-hidden"));
+  view.querySelector(":scope > .subnav")?.remove();
+}
+
 function renderRoute(pathname) {
   const { section, page } = parseDashboardPath(pathname);
   if (!section) {
@@ -69,7 +109,15 @@ function renderRoute(pathname) {
   });
   let scope = view;
   let label = info.label;
+  if (!isTeacher && SUB_PAGES[section]) {
+    const pages = visibleSubPages(view, section);
+    const subKey = page && (page === ALL_PAGES || pages.includes(page)) ? page : (pages[0] || ALL_PAGES);
+    if (page && page !== subKey) history.replaceState({}, "", dashboardPathFor(section, subKey));
+    showSubPage(view, section, pages, subKey);
+    label = `${info.label} · ${subKey === ALL_PAGES ? "Show everything" : SUB_PAGES[section][subKey]}`;
+  }
   if (isTeacher) {
+    clearSubPages(view);
     const target = document.getElementById(TEACHER_PAGES[teacherPage].panel);
     document.querySelectorAll("[data-teacher-section]").forEach((node) => node.classList.toggle("hidden", node !== target));
     document.querySelectorAll(".teacher-menu-tab").forEach((tab) => {

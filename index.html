@@ -195,11 +195,19 @@
     </div>
 
     <section id="studentsView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="studentsMenuItem">
-      <section class="panel">
+      <section class="panel" data-page="list">
         <div class="panel-head profile-head">
           <h2>Student Profiles</h2>
           <input id="studentSearch" type="search" placeholder="Search students..." aria-label="Search students" />
         </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Admission #</th><th>Student</th><th>Class</th><th>Guardian</th><th>Status</th><th>Details</th></tr></thead>
+            <tbody id="studentsBody"><tr><td colspan="6" class="muted">Load student profiles to view records.</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="panel" data-page="add">
         <form id="studentForm" class="profile-form">
           <h3>Add Student</h3>
           <label>Admission number<input name="admission_number" required /></label>
@@ -212,18 +220,12 @@
           <div class="form-actions"><button type="submit">Add Student</button></div>
         </form>
         <p id="studentMessage" class="profile-message" aria-live="polite"></p>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Admission #</th><th>Student</th><th>Class</th><th>Guardian</th><th>Status</th><th>Details</th></tr></thead>
-            <tbody id="studentsBody"><tr><td colspan="6" class="muted">Load student profiles to view records.</td></tr></tbody>
-          </table>
-        </div>
       </section>
-      <section id="studentHistory" class="panel hidden" aria-live="polite"></section>
+      <section id="studentHistory" class="panel hidden" data-page="list" aria-live="polite"></section>
     </section>
 
     <section id="classesView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="classesMenuItem" data-roles="owner admin">
-      <section class="panel">
+      <section class="panel" data-page="add">
         <h2>Add classes</h2>
         <p class="muted">Create the class names and levels used by your school.</p>
         <form id="classForm" class="profile-form">
@@ -234,7 +236,7 @@
         </form>
         <p id="classMessage" class="profile-message" aria-live="polite"></p>
       </section>
-      <section class="panel">
+      <section class="panel" data-page="list">
         <h2>School classes</h2>
         <div class="table-wrap"><table>
           <thead><tr><th>Level</th><th>Class</th><th>Section</th></tr></thead>
@@ -244,7 +246,7 @@
     </section>
 
     <section id="inventoryView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="inventoryMenuItem" data-roles="owner admin">
-      <section class="panel">
+      <section class="panel" data-page="add">
         <h2>Add inventory item</h2>
         <p class="muted">Add an item and its opening stock. Stock is reduced only when an item is handed over.</p>
         <form id="inventoryItemForm" class="profile-form">
@@ -255,7 +257,7 @@
         </form>
         <p id="inventoryMessage" class="profile-message" aria-live="polite"></p>
       </section>
-      <section class="panel">
+      <section class="panel" data-page="stock">
         <h2>Inventory stock</h2>
         <div class="table-wrap"><table>
           <thead><tr><th>Item</th><th>Unit price</th><th>Available</th><th>Restock</th></tr></thead>
@@ -265,11 +267,7 @@
     </section>
 
     <section id="staffView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="staffMenuItem" data-roles="owner admin">
-      <section class="panel">
-        <div class="panel-head profile-head">
-          <h2>Staff Profiles</h2>
-          <input id="staffSearch" type="search" placeholder="Search staff..." aria-label="Search staff" />
-        </div>
+      <section class="panel" data-page="add">
         <form id="staffForm" class="profile-form">
           <h3>Add Staff</h3>
           <label>Staff code<input name="staff_code" required /></label>
@@ -294,6 +292,12 @@
           <div class="form-actions"><button type="submit">Add Staff</button></div>
         </form>
         <p id="staffMessage" class="profile-message" aria-live="polite"></p>
+      </section>
+      <section class="panel" data-page="list">
+        <div class="panel-head profile-head">
+          <h2>Staff Profiles</h2>
+          <input id="staffSearch" type="search" placeholder="Search staff..." aria-label="Search staff" />
+        </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Staff code</th><th>Name</th><th>Role</th><th>Contact</th><th>Status</th><th>Login</th></tr></thead>
@@ -302,7 +306,7 @@
         </div>
       </section>
 
-      <section id="assignmentPanel" class="panel hidden">
+      <section id="assignmentPanel" class="panel hidden" data-page="list">
         <div class="panel-head profile-head">
           <h2 id="assignmentTitle">Teaching assignments</h2>
           <button type="button" id="assignmentClose" class="secondary small">Close</button>
@@ -342,7 +346,7 @@
         <h2>Classes assigned to you</h2>
         <p id="myAssignmentsText" class="muted">Loading…</p>
       </section>
-      <section class="panel" data-roles="owner admin">
+      <section class="panel" data-roles="owner admin" data-page="setup">
         <h2>Subjects</h2>
         <form id="subjectForm" class="profile-form" data-roles="owner admin">
           <h3>Add Subject</h3>
@@ -357,7 +361,7 @@
         </table></div>
       </section>
 
-      <section class="panel" data-roles="owner admin">
+      <section class="panel" data-roles="owner admin" data-page="setup">
         <h2>Academic Sessions</h2>
         <form id="sessionForm" class="profile-form" data-roles="owner admin">
           <h3>Add Academic Session</h3>
@@ -373,7 +377,7 @@
         </table></div>
       </section>
 
-      <section class="panel" data-roles="owner admin">
+      <section class="panel" data-roles="owner admin" data-page="assessments">
         <h2>Assessments</h2>
         <form id="assessmentForm" class="profile-form">
           <h3>Create Assessment</h3>
@@ -397,7 +401,7 @@
         </table></div>
       </section>
 
-      <section class="panel" id="teacherScoreEntryPanel" data-teacher-section>
+      <section class="panel" id="teacherScoreEntryPanel" data-teacher-section data-roles="teacher">
         <h2>Enter subject scores</h2>
         <p class="muted">Choose the term, class and subject. Only pupils enrolled in that subject are listed. Enter CA1, CA2 and exam. The total, grade and comment are worked out for you; you can edit the comment.</p>
         <div class="profile-form">
@@ -416,7 +420,7 @@
         <p id="scoreEntryMessage" class="profile-message" aria-live="polite"></p>
       </section>
 
-      <section class="panel" id="attendancePanel" data-teacher-section data-roles="owner admin teacher">
+      <section class="panel" id="attendancePanel" data-teacher-section data-roles="owner admin teacher" data-page="evaluations">
         <h2>Attendance</h2>
         <p class="muted">For each pupil in your class, enter how many times school was open this term and how many times the pupil was present. Only the class teacher records attendance.</p>
         <div class="profile-form">
@@ -433,7 +437,7 @@
         <p id="attendanceMessage" class="profile-message" aria-live="polite"></p>
       </section>
 
-      <section class="panel" id="teacherResultsPanel" data-teacher-section>
+      <section class="panel" id="teacherResultsPanel" data-teacher-section data-roles="teacher">
         <h2>View results &amp; comments</h2>
         <p class="muted">Term report for one pupil: subject results, attendance, and skills ratings.</p>
         <form id="resultsForm" class="profile-form">
@@ -450,7 +454,7 @@
         <p id="reportSkills" class="results-summary"></p>
       </section>
 
-      <section class="panel" id="scoreRatioPanel" data-roles="owner admin">
+      <section class="panel" id="scoreRatioPanel" data-roles="owner admin" data-page="grading">
         <h2>Score ratios</h2>
         <p class="muted">Set the maximum mark for each part. The three must add up to 100. Teachers enter each part up to its maximum.</p>
         <form id="scoreRatioForm" class="profile-form">
@@ -463,7 +467,7 @@
         <p id="scoreRatioMessage" class="profile-message" aria-live="polite"></p>
       </section>
 
-      <section class="panel" id="commentBankPanel" data-roles="owner admin">
+      <section class="panel" id="commentBankPanel" data-roles="owner admin" data-page="grading">
         <h2>Result comments</h2>
         <p class="muted">Create the comments teachers can choose from. A comment with a minimum percentage is suggested for totals at or above it. Comments without a minimum are general.</p>
         <form id="commentForm" class="profile-form">
@@ -478,7 +482,7 @@
         </table></div>
       </section>
 
-      <section class="panel" id="enrolmentPanel" data-roles="owner admin">
+      <section class="panel" id="enrolmentPanel" data-roles="owner admin" data-page="enrolment">
         <h2>Subject enrolment</h2>
         <p class="muted">Choose which pupils of a class take each subject this term. Teachers can only enter scores for pupils listed here.</p>
         <div class="profile-form">
@@ -492,7 +496,7 @@
         </form>
         <p id="enrolmentMessage" class="profile-message" aria-live="polite"></p>
       </section>
-      <section class="panel" data-roles="owner admin">
+      <section class="panel" data-roles="owner admin" data-page="assessments">
         <h2>Question Bank</h2>
         <form id="questionForm" class="profile-form">
           <h3>Add Question</h3>
@@ -517,7 +521,7 @@
         </table></div>
       </section>
 
-      <section class="panel" id="skillsPanel" data-teacher-section data-roles="owner admin teacher">
+      <section class="panel" id="skillsPanel" data-teacher-section data-roles="owner admin teacher" data-page="evaluations">
         <h2>Psychomotor &amp; student evaluations</h2>
         <p class="muted">Record psychomotor, affective, and physical/health ratings (1 = poor, 5 = excellent), plus strengths and comments for the selected term.</p>
         <form id="skillsForm" class="profile-form">
@@ -530,7 +534,7 @@
         </form>
         <p id="skillsMessage" class="profile-message" aria-live="polite"></p>
       </section>
-      <section class="panel" id="gradingSettingsPanel" data-roles="owner admin">
+      <section class="panel" id="gradingSettingsPanel" data-roles="owner admin" data-page="grading">
         <h2>Automatic grades and comments</h2>
         <p class="modal-sub">Use the WAEC A1–F9 scale or create school-specific grade bands and suggested comments. Teachers can review and adjust each result.</p>
         <form id="gradingScaleForm" class="profile-form">
@@ -554,7 +558,7 @@
     </section>
 
     <section id="signInView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="schoolPagesMenuItem" data-roles="owner admin">
-      <section class="panel">
+      <section class="panel" data-page="sign-in">
         <h2>School sign-in page</h2>
         <p class="modal-sub">Customize the page staff and owners use to sign in to your school.</p>
         <form id="signInForm" class="profile-form">
@@ -581,7 +585,7 @@
         <p id="signInMessage" class="profile-message" aria-live="polite"></p>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-page="homepage">
         <h2>Public school homepage</h2>
         <p class="modal-sub">This page is visible to visitors before they sign in. It includes a link to your school's sign-in page.</p>
         <form id="homePageForm" class="profile-form">
@@ -609,7 +613,7 @@
         <p id="homePageMessage" class="profile-message" aria-live="polite"></p>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-page="portal">
         <h2>Signed-in school portal</h2>
         <p class="modal-sub">Customize the dashboard staff and owners see after signing in.</p>
         <form id="portalPageForm" class="profile-form">
@@ -637,7 +641,7 @@
     </section>
 
     <section id="ledgerView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="ledgerMenuItem">
-      <section class="panel" data-roles="owner admin bursar">
+      <section class="panel" data-roles="owner admin bursar" data-page="purpose">
         <h2>Record what a payment was for</h2>
         <p class="modal-sub">Ledger lines are permanent. Check them before saving.</p>
         <form id="ledgerForm" class="profile-form">
@@ -651,7 +655,7 @@
         </form>
         <p id="ledgerMessage" class="profile-message" aria-live="polite"></p>
       </section>
-      <section class="panel">
+      <section class="panel" data-page="store">
         <h2>Ledger and store issuance</h2>
         <p id="storeMessage" class="profile-message" aria-live="polite"></p>
         <div class="table-wrap"><table>
@@ -662,7 +666,7 @@
     </section>
 
     <section id="reportsView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="reportsMenuItem" data-roles="owner admin">
-      <section class="panel">
+      <section class="panel" data-page="overview">
         <div class="panel-head report-head">
           <div>
             <h2>School Owner Overview</h2>
@@ -685,7 +689,7 @@
         <p id="reportsMessage" class="profile-message" aria-live="polite"></p>
       </section>
 
-      <section class="kpis report-kpis" aria-label="Reporting key metrics">
+      <section data-page="overview" class="kpis report-kpis" aria-label="Reporting key metrics">
         <article class="card"><span>Students</span><strong id="reportStudentsKpi">—</strong><small id="reportStudentsMeta"></small></article>
         <article class="card"><span>Payment tickets</span><strong id="reportPaymentsKpi">—</strong><small id="reportPaymentsMeta"></small></article>
         <article class="card"><span>Ledger entries</span><strong id="reportLedgerKpi">—</strong><small id="reportLedgerMeta"></small></article>
@@ -694,7 +698,7 @@
         <article class="card"><span>Recorded scores</span><strong id="reportScoresKpi">—</strong><small id="reportScoresMeta"></small></article>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-page="breakdown">
         <h2>Students by class</h2>
         <div class="table-wrap"><table>
           <thead><tr><th>Class</th><th>Total</th><th>Active</th></tr></thead>
@@ -702,7 +706,7 @@
         </table></div>
       </section>
 
-      <section class="panel report-grid">
+      <section class="panel report-grid" data-page="breakdown">
         <div>
           <h2>Staff by role</h2>
           <div class="table-wrap"><table>
@@ -750,7 +754,7 @@
         </div>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-page="reconciliation">
         <div class="panel-head">
           <h2>Reconciliation alerts</h2>
           <strong id="reconciliationTotal" class="reconciliation-count">—</strong>

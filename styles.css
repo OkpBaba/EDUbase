@@ -758,3 +758,15 @@ body[data-role="storekeeper"] [data-resend-receipt] { display: none; }
   *::before,
   *::after { transition: none !important; animation: none !important; }
 }
+
+/* Page menu for large admin sections: one page at a time, or everything at once. */
+.subnav { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.subnav-tab {
+  background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
+  border-radius: 999px; padding: 8px 14px; font: inherit; font-size: 14px; font-weight: 500;
+  cursor: pointer; min-height: 0;
+}
+.subnav-tab:hover { color: var(--text); border-color: var(--gold-line); }
+.subnav-tab.active { background: var(--gold); border-color: var(--gold); color: #0b0d10; font-weight: 600; }
+.subnav-tab:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+[data-page].page-hidden { display: none !important; }

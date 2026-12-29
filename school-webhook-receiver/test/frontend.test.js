@@ -62,3 +62,21 @@ test("each dashboard section has an address and the action bar is wired", () => 
   const script = fs.readFileSync(path.join(__dirname, "../../script.js"), "utf8");
   assert.doesNotMatch(script, /returnToMenu|openDashboardView|openTeacherDashboardSection/, "old in-place menu functions are gone");
 });
+
+test("admin sub-pages are addressable and every page in the markup has a menu entry", () => {
+  const routes = fs.readFileSync(path.join(__dirname, "../../routes.js"), "utf8");
+  const context = {};
+  require("node:vm").runInNewContext(routes + "\n;this.parse = parseDashboardPath; this.subPages = SUB_PAGES; this.all = ALL_PAGES;", context);
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  assert.deepEqual(plain(context.parse("/dashboard/students/add")), { section: "students", page: "add" });
+  assert.deepEqual(plain(context.parse("/dashboard/reports/all")), { section: "reports", page: "all" });
+  assert.equal(context.parse("/dashboard/reports/nope").section, null, "unknown admin page goes to the menu");
+  const html = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf8");
+  const pages = [...html.matchAll(/data-page="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(pages.length >= 20, "pages are marked in the markup");
+  const keys = new Set(Object.values(context.subPages).flatMap((group) => Object.keys(group)));
+  const teacherKeys = ["evaluations"];
+  for (const key of new Set(pages)) {
+    assert.ok(keys.has(key) || teacherKeys.includes(key), `page ${key} has a menu entry`);
+  }
+});
