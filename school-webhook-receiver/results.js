@@ -49,6 +49,33 @@ function cleanScoreEntry(row, ratio) {
   return { value };
 }
 
+// A row changes only the fields it carries: a field sent as null or blank is cleared, and a field left out is kept.
+// Returns { value: { ca1?, ca2?, exam?, comment? } }, { value: null } for a row with nothing to change, or { error }.
+function cleanScorePatch(row, ratio) {
+  const patch = {};
+  for (const field of RATIO_FIELDS) {
+    if (!(field in row)) continue;
+    const raw = row[field];
+    if (raw === null || (typeof raw === "string" && raw.trim() === "")) {
+      patch[field] = null;
+      continue;
+    }
+    const number = Number(raw);
+    if (!Number.isFinite(number) || number < 0 || Math.abs(Math.round(number * 100) - number * 100) > 1e-6) {
+      return { error: "Scores must be numbers with up to two decimal places" };
+    }
+    if (number > ratio[field]) return { error: `${field.toUpperCase()} cannot be more than ${ratio[field]}` };
+    patch[field] = number;
+  }
+  if (!("comment" in row) && Object.keys(patch).length === 0) return { value: null };
+  if ("comment" in row) {
+    const comment = cleanComment(row.comment);
+    if (comment.error) return comment;
+    patch.comment = comment.value;
+  }
+  return { value: patch };
+}
+
 function totalOf(scores) {
   return Math.round((scores.ca1 + scores.ca2 + scores.exam) * 100) / 100;
 }
@@ -66,5 +93,5 @@ function suggestComment(comments, percentage) {
 
 module.exports = {
   RATIO_FIELDS, DEFAULT_SCORE_RATIO, cleanScoreRatio, publicScoreRatio, cleanComment,
-  cleanScoreEntry, totalOf, suggestComment,
+  cleanScoreEntry, cleanScorePatch, totalOf, suggestComment,
 };

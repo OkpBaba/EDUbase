@@ -54,6 +54,7 @@ const RULES = [
   ["GET", /^\/dashboard\/skills$/, ["teacher"]],
   ["POST", /^\/dashboard\/skills$/, ["teacher"]],
   ["GET", /^\/dashboard\/(score-ratio|result-comments|subject-results|attendance|term-report)$/, ["teacher"]],
+  ["GET", /^\/dashboard\/class-broadsheet$/, ["teacher"]],
   ["POST", /^\/dashboard\/(subject-results|attendance)$/, ["teacher"]],
   ["POST", /^\/dashboard\/account\/password$/, ALL],
 ];

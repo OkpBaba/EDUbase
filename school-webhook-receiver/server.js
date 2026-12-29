@@ -1834,11 +1834,11 @@ app.post("/api/dashboard/subject-results", async (req, res) => {
     for (const row of body.rows) {
       const studentId = requiredAcademicId(row && row.student_id);
       if (!studentId) return res.status(400).json({ error: "Each row needs a valid student" });
-      const cleaned = scoring.cleanScoreEntry(row, ratio);
+      const cleaned = scoring.cleanScorePatch(row, ratio);
       if (cleaned.error) return res.status(400).json({ error: cleaned.error });
-      if (cleaned.value) entries.push({ studentId, ...cleaned.value });
+      if (cleaned.value) entries.push({ studentId, patch: cleaned.value });
     }
-    if (!entries.length) return res.status(400).json({ error: "Enter CA1, CA2 and exam for at least one student" });
+    if (!entries.length) return res.status(400).json({ error: "Enter a score or a comment for at least one student" });
 
     const enrolled = await client.query(
       `SELECT student_id FROM subject_enrolments
@@ -1850,11 +1850,25 @@ app.post("/api/dashboard/subject-results", async (req, res) => {
     }
 
     await client.query("BEGIN");
+    const existing = await client.query(
+      `SELECT student_id, ca1, ca2, exam, comment FROM subject_results
+       WHERE school_id = ${school} AND session_id = $1 AND class_id = $2 AND subject_id = $3 AND student_id = ANY($4::bigint[])`,
+      [triple.sessionId, triple.classId, triple.subjectId, entries.map((entry) => entry.studentId)]
+    );
+    const current = new Map(existing.rows.map((row) => [String(row.student_id), row]));
     const saved = [];
     for (const entry of entries) {
-      const total = scoring.totalOf(entry);
-      const band = grading.gradeForScore(total, 100, scale);
-      const comment = entry.comment || scoring.suggestComment(comments, total) || band.suggested_comment;
+      const old = current.get(String(entry.studentId)) || {};
+      const scores = {};
+      for (const field of scoring.RATIO_FIELDS) {
+        if (field in entry.patch) scores[field] = entry.patch[field];
+        else scores[field] = old[field] === null || old[field] === undefined ? null : Number(old[field]);
+      }
+      const complete = scoring.RATIO_FIELDS.every((field) => scores[field] !== null);
+      const total = complete ? scoring.totalOf(scores) : null;
+      const band = complete ? grading.gradeForScore(total, 100, scale) : null;
+      let comment = "comment" in entry.patch ? entry.patch.comment : (old.comment || "");
+      if (complete && !comment) comment = scoring.suggestComment(comments, total) || band.suggested_comment;
       const { rows } = await client.query(
         `INSERT INTO subject_results (school_id, session_id, class_id, subject_id, student_id, ca1, ca2, exam, total, grade, comment, recorded_by_staff_id)
          VALUES (${school}, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -1862,7 +1876,7 @@ app.post("/api/dashboard/subject-results", async (req, res) => {
          DO UPDATE SET ca1 = EXCLUDED.ca1, ca2 = EXCLUDED.ca2, exam = EXCLUDED.exam, total = EXCLUDED.total,
            grade = EXCLUDED.grade, comment = EXCLUDED.comment, recorded_by_staff_id = EXCLUDED.recorded_by_staff_id, updated_at = NOW()
          RETURNING student_id, ca1, ca2, exam, total, grade, comment`,
-        [triple.sessionId, triple.classId, triple.subjectId, entry.studentId, entry.ca1, entry.ca2, entry.exam, total, band.grade, comment, req.actor.staffId]
+        [triple.sessionId, triple.classId, triple.subjectId, entry.studentId, scores.ca1, scores.ca2, scores.exam, total, band ? band.grade : null, comment, req.actor.staffId]
       );
       saved.push(rows[0]);
     }
@@ -1873,6 +1887,51 @@ app.post("/api/dashboard/subject-results", async (req, res) => {
     return handleAcademicError(res, err, "Failed to save results");
   } finally {
     client.release();
+  }
+});
+
+// The class broadsheet: every pupil in the class with each subject's total and grade for the term.
+// Teachers see it for classes they are assigned to, the same as the term report.
+app.get("/api/dashboard/class-broadsheet", async (req, res) => {
+  const sessionId = requiredAcademicId(req.query.session_id);
+  const classId = requiredAcademicId(req.query.class_id);
+  if (!sessionId || !classId) return res.status(400).json({ error: "Choose a valid term and class" });
+  try {
+    const scope = await teacherScope(req);
+    if (scope && !scope.classIds.has(String(classId))) return notAssigned(res);
+    const school = tenantIdSql(req);
+    const [subjects, students, results] = await Promise.all([
+      pool.query(
+        `SELECT DISTINCT sub.id, sub.name, sub.code FROM subject_enrolments e
+         JOIN subjects sub ON sub.id = e.subject_id AND sub.school_id = e.school_id
+         WHERE e.school_id = ${school} AND e.session_id = $1 AND e.class_id = $2
+         ORDER BY sub.name`,
+        [sessionId, classId]
+      ),
+      pool.query(
+        `SELECT id AS student_id, admission_number, first_name, last_name FROM students
+         WHERE school_id = ${school} AND current_class_id = $1
+         ORDER BY last_name, first_name`,
+        [classId]
+      ),
+      pool.query(
+        `SELECT student_id, subject_id, total, grade FROM subject_results
+         WHERE school_id = ${school} AND session_id = $1 AND class_id = $2`,
+        [sessionId, classId]
+      ),
+    ]);
+    const scores = new Map();
+    for (const row of results.rows) {
+      const key = String(row.student_id);
+      if (!scores.has(key)) scores.set(key, {});
+      scores.get(key)[String(row.subject_id)] = { total: row.total === null ? null : Number(row.total), grade: row.grade };
+    }
+    return res.json({
+      subjects: subjects.rows,
+      students: students.rows.map((student) => ({ ...student, scores: scores.get(String(student.student_id)) || {} })),
+    });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load the broadsheet");
   }
 });
 

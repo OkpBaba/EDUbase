@@ -770,3 +770,4 @@ body[data-role="storekeeper"] [data-resend-receipt] { display: none; }
 .subnav-tab.active { background: var(--gold); border-color: var(--gold); color: #0b0d10; font-weight: 600; }
 .subnav-tab:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 [data-page].page-hidden { display: none !important; }
+.broadsheet-table th:not(:first-child), .broadsheet-table td:not(:first-child) { text-align: center; white-space: nowrap; }

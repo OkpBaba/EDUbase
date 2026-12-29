@@ -101,7 +101,9 @@ test("class-and-subject results flow", { skip: !url && "set TEST_DATABASE_URL" }
     const save = "/api/dashboard/subject-results";
     const base = { session_id: term.id, class_id: cls.id, subject_id: maths.id };
     assert.equal((await call(H, "POST", save, { ...t, body: { ...base, rows: [{ student_id: s1.id, ca1: 18, ca2: 17, exam: 70 }] } })).status, 400, "exam cannot exceed its ratio");
-    assert.equal((await call(H, "POST", save, { ...t, body: { ...base, rows: [{ student_id: s1.id, ca1: 18, ca2: 17 }] } })).status, 400, "all three fields are needed");
+    const partial = await call(H, "POST", save, { ...t, body: { ...base, rows: [{ student_id: s1.id, ca1: 18, ca2: 17 }] } });
+    assert.equal(partial.status, 200, "CA1 and CA2 can be saved before the exam");
+    assert.equal(partial.saved[0].total, null, "no total until all three are recorded");
     assert.equal((await call(H, "POST", save, { ...t, body: { ...base, rows: [{ student_id: s3.id, ca1: 10, ca2: 10, exam: 30 }] } })).status, 400, "not enrolled");
     const ok = await call(H, "POST", save, { ...t, body: { ...base, rows: [
       { student_id: s1.id, ca1: 18, ca2: 17, exam: 55, comment: "" },

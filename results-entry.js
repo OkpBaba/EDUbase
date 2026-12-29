@@ -67,10 +67,21 @@
 
   const round2 = (n) => Math.round(n * 100) / 100;
 
-  // ---- subject score entry ----
+  // ---- subject score entry: CA1, CA2 and the exam each on their own page, then the class broadsheet ----
 
-  const entry = { session: $("entrySession"), cls: $("entryClass"), subject: $("entrySubject"), body: $("scoreEntryBody"), form: $("scoreEntryForm"), message: $("scoreEntryMessage"), ratio: $("entryRatioText") };
+  const entry = {
+    session: $("entrySession"), cls: $("entryClass"), subject: $("entrySubject"), head: $("scoreEntryHead"), body: $("scoreEntryBody"),
+    form: $("scoreEntryForm"), save: $("saveScoreEntry"), message: $("scoreEntryMessage"), ratio: $("entryRatioText"),
+    nav: $("scoreSubnav"), broadsheet: $("broadsheetWrap"), broadsheetHead: $("broadsheetHead"), broadsheetBody: $("broadsheetBody"),
+    broadsheetMessage: $("broadsheetMessage"),
+  };
+  const SCORE_PAGES = {
+    ca1: { label: "CA1", save: "Save CA1 scores" },
+    ca2: { label: "CA2", save: "Save CA2 scores" },
+    exam: { label: "Exam", save: "Save exam scores and comments" },
+  };
   let entryRoster = [];
+  let scorePage = "ca1";
 
   function refreshEntrySelects() {
     fillSelect(entry.session, academicData.sessions, termLabel, "Select term", entry.session.value || currentTermId());
@@ -82,20 +93,55 @@
     return entry.session.value && entry.cls.value && entry.subject.value;
   }
 
+  const rosterRow = (tr) => entryRoster.find((item) => String(item.student_id) === tr.dataset.student) || {};
+  const pageColumns = () => (scorePage === "exam" ? 5 : 2);
+
+  // Shows a score page and its heading. The broadsheet is read-only and replaces the form.
+  function setScorePage(page) {
+    scorePage = page;
+    entry.nav.querySelectorAll("[data-score-page]").forEach((button) => {
+      const selected = button.dataset.scorePage === page;
+      button.classList.toggle("active", selected);
+      if (selected) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    });
+    const onBroadsheet = page === "broadsheet";
+    entry.form.classList.toggle("hidden", onBroadsheet);
+    entry.broadsheet.classList.toggle("hidden", !onBroadsheet);
+    entry.message.textContent = "";
+    if (onBroadsheet) return loadBroadsheet();
+    renderEntryRows();
+  }
+
   function renderEntryRows() {
+    const config = SCORE_PAGES[scorePage];
+    entry.save.textContent = config.save;
+    if (scorePage === "exam") {
+      entry.head.innerHTML = `<tr><th>Pupil</th><th>Exam (max ${escapeHtml(ratio.exam)})</th><th>Total</th><th>Grade</th><th>Comment</th></tr>`;
+    } else {
+      entry.head.innerHTML = `<tr><th>Pupil</th><th>${config.label} (max ${escapeHtml(ratio[scorePage])})</th></tr>`;
+    }
+    if (!entryReady()) {
+      entry.body.innerHTML = `<tr><td colspan="${pageColumns()}" class="muted">Choose a term, class and subject to load pupils.</td></tr>`;
+      return;
+    }
     if (!entryRoster.length) {
-      entry.body.innerHTML = `<tr><td colspan="7" class="muted">No pupils are enrolled in this subject for this term. The admin sets this in Subject enrolment.</td></tr>`;
+      entry.body.innerHTML = `<tr><td colspan="${pageColumns()}" class="muted">No pupils are enrolled in this subject for this term. The admin sets this in Subject enrolment.</td></tr>`;
       return;
     }
     entry.body.innerHTML = entryRoster.map((row) => {
       const name = `${row.first_name} ${row.last_name} (${row.admission_number})`;
-      const score = (field) => (row[field] === null || row[field] === undefined ? "" : row[field]);
+      const value = (field) => (row[field] === null || row[field] === undefined ? "" : row[field]);
+      if (scorePage !== "exam") {
+        return `<tr data-student="${escapeHtml(row.student_id)}">
+          <td>${escapeHtml(name)}</td>
+          <td><input type="number" name="${scorePage}" min="0" max="${escapeHtml(ratio[scorePage])}" step="0.01" value="${escapeHtml(value(scorePage))}" aria-label="${config.label} for ${escapeHtml(name)}" /></td>
+        </tr>`;
+      }
       const saved = row.comment || "";
       return `<tr data-student="${escapeHtml(row.student_id)}" data-saved="${saved ? "1" : ""}">
         <td>${escapeHtml(name)}</td>
-        <td><input type="number" name="ca1" min="0" max="${escapeHtml(ratio.ca1)}" step="0.01" value="${escapeHtml(score("ca1"))}" aria-label="CA1 for ${escapeHtml(name)}" /></td>
-        <td><input type="number" name="ca2" min="0" max="${escapeHtml(ratio.ca2)}" step="0.01" value="${escapeHtml(score("ca2"))}" aria-label="CA2 for ${escapeHtml(name)}" /></td>
-        <td><input type="number" name="exam" min="0" max="${escapeHtml(ratio.exam)}" step="0.01" value="${escapeHtml(score("exam"))}" aria-label="Exam for ${escapeHtml(name)}" /></td>
+        <td><input type="number" name="exam" min="0" max="${escapeHtml(ratio.exam)}" step="0.01" value="${escapeHtml(value("exam"))}" aria-label="Exam for ${escapeHtml(name)}" /></td>
         <td data-total>${row.total === null || row.total === undefined ? "—" : escapeHtml(row.total)}</td>
         <td data-grade>${escapeHtml(row.grade || "—")}</td>
         <td>
@@ -107,17 +153,15 @@
         </td>
       </tr>`;
     }).join("");
-    entry.body.querySelectorAll("tr[data-student]").forEach(recalcRow);
+    if (scorePage === "exam") entry.body.querySelectorAll("tr[data-student]").forEach(recalcRow);
   }
 
-  function rowScores(tr) {
-    return ["ca1", "ca2", "exam"].map((field) => tr.querySelector(`input[name="${field}"]`).value);
-  }
-
-  // Shows the total and grade as the teacher types. The server works out the final values when saving.
+  // Shows the total and grade on the exam page as the exam is typed. CA1 and CA2 come from the saved results.
   function recalcRow(tr) {
-    const values = rowScores(tr);
-    const complete = values.every((value) => value !== "" && Number.isFinite(Number(value)));
+    const row = rosterRow(tr);
+    const exam = tr.querySelector('input[name="exam"]').value;
+    const values = [row.ca1, row.ca2, exam];
+    const complete = values.every((value) => value !== "" && value !== null && value !== undefined && Number.isFinite(Number(value)));
     const totalCell = tr.querySelector("[data-total]");
     const gradeCell = tr.querySelector("[data-grade]");
     if (!complete) {
@@ -139,7 +183,7 @@
     if (!entryReady()) {
       entryRoster = [];
       entry.ratio.textContent = "";
-      entry.body.innerHTML = `<tr><td colspan="7" class="muted">Choose a class and subject to load pupils.</td></tr>`;
+      renderEntryRows();
       return;
     }
     const query = new URLSearchParams({ session_id: entry.session.value, class_id: entry.cls.value, subject_id: entry.subject.value });
@@ -150,22 +194,64 @@
       scale = data.grading_scale;
       entryRoster = data.students;
       entry.ratio.textContent = `Maximum marks: CA1 ${ratio.ca1}, CA2 ${ratio.ca2}, Exam ${ratio.exam}. The total is out of 100.`;
-      renderEntryRows();
+      if (scorePage !== "broadsheet") renderEntryRows();
     } catch (err) {
       entryRoster = [];
-      entry.body.innerHTML = `<tr><td colspan="7" class="muted">Pupils could not be loaded.</td></tr>`;
+      entry.body.innerHTML = `<tr><td colspan="${pageColumns()}" class="muted">Pupils could not be loaded.</td></tr>`;
       entry.message.textContent = `Could not load pupils: ${err.message}`;
     }
   }
 
-  entry.session.addEventListener("change", loadEntryRoster);
+  // The class broadsheet: every pupil with each subject's total and grade for the term.
+  async function loadBroadsheet() {
+    entry.broadsheetMessage.textContent = "";
+    if (!entry.session.value || !entry.cls.value) {
+      entry.broadsheetHead.innerHTML = "";
+      entry.broadsheetBody.innerHTML = `<tr><td class="muted">Choose a term and class to see the broadsheet.</td></tr>`;
+      return;
+    }
+    try {
+      const query = new URLSearchParams({ session_id: entry.session.value, class_id: entry.cls.value });
+      const data = await profileFetch(`/api/dashboard/class-broadsheet?${query}`);
+      if (!data.subjects.length) {
+        entry.broadsheetHead.innerHTML = "";
+        entry.broadsheetBody.innerHTML = `<tr><td class="muted">No subjects are enrolled in this class for this term.</td></tr>`;
+        return;
+      }
+      entry.broadsheetHead.innerHTML = `<tr><th>Pupil</th>${data.subjects.map((subject) => `<th>${escapeHtml(subject.name)}</th>`).join("")}<th>Average</th></tr>`;
+      if (!data.students.length) {
+        entry.broadsheetBody.innerHTML = `<tr><td colspan="${data.subjects.length + 2}" class="muted">No pupils are in this class.</td></tr>`;
+        return;
+      }
+      entry.broadsheetBody.innerHTML = data.students.map((student) => {
+        const cells = data.subjects.map((subject) => {
+          const score = student.scores[String(subject.id)];
+          if (!score || score.total === null) return `<td class="muted">—</td>`;
+          return `<td>${escapeHtml(score.total)} <span class="muted">${escapeHtml(score.grade || "")}</span></td>`;
+        });
+        const totals = data.subjects.map((subject) => student.scores[String(subject.id)]?.total).filter((total) => total !== null && total !== undefined);
+        const average = totals.length ? round2(totals.reduce((sum, total) => sum + Number(total), 0) / totals.length) : "—";
+        return `<tr><td>${escapeHtml(`${student.first_name} ${student.last_name} (${student.admission_number})`)}</td>${cells.join("")}<td>${escapeHtml(average)}</td></tr>`;
+      }).join("");
+    } catch (err) {
+      entry.broadsheetBody.innerHTML = `<tr><td class="muted">The broadsheet could not be loaded.</td></tr>`;
+      entry.broadsheetMessage.textContent = `Could not load the broadsheet: ${err.message}`;
+    }
+  }
+
+  entry.session.addEventListener("change", () => { loadEntryRoster(); if (scorePage === "broadsheet") loadBroadsheet(); });
   entry.cls.addEventListener("change", () => {
     fillSelect(entry.subject, subjectsFor(entry.cls.value), (item) => `${item.name} (${item.code})`, "Select subject");
     loadEntryRoster();
+    if (scorePage === "broadsheet") loadBroadsheet();
   });
   entry.subject.addEventListener("change", loadEntryRoster);
+  entry.nav.querySelectorAll("[data-score-page]").forEach((button) => {
+    button.addEventListener("click", () => setScorePage(button.dataset.scorePage));
+  });
 
   entry.body.addEventListener("input", (event) => {
+    if (scorePage !== "exam") return;
     const tr = event.target.closest("tr[data-student]");
     if (!tr) return;
     if (event.target.tagName === "TEXTAREA") {
@@ -182,6 +268,7 @@
     tr.dataset.saved = "1";
   });
 
+  // Saves only the page on screen. A blank box clears that pupil's score for the page.
   entry.form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (!entryReady()) {
@@ -189,9 +276,15 @@
       return;
     }
     const rows = [...entry.body.querySelectorAll("tr[data-student]")].map((tr) => {
-      const [ca1, ca2, exam] = rowScores(tr);
-      return { student_id: Number(tr.dataset.student), ca1, ca2, exam, comment: tr.querySelector("textarea").value };
+      const input = tr.querySelector(`input[name="${scorePage}"]`);
+      const row = { student_id: Number(tr.dataset.student), [scorePage]: input.value.trim() === "" ? null : input.value };
+      if (scorePage === "exam") row.comment = tr.querySelector("textarea").value;
+      return row;
     });
+    if (!rows.length) {
+      entry.message.textContent = "No pupils to save.";
+      return;
+    }
     try {
       const data = await profileFetch("/api/dashboard/subject-results", {
         method: "POST",
@@ -204,11 +297,12 @@
         }),
       });
       await loadEntryRoster();
-      entry.message.textContent = `Saved ${data.saved.length} result(s). Totals and grades are updated.`;
+      entry.message.textContent = `Saved ${data.saved.length} ${SCORE_PAGES[scorePage].label} result(s).${scorePage === "exam" ? " Totals and grades are updated." : ""}`;
     } catch (err) {
       entry.message.textContent = `Could not save: ${err.message}`;
     }
   });
+
 
   // ---- attendance (form teachers and admins) ----
 
@@ -298,8 +392,8 @@
       rep.body.innerHTML = data.subjects.length
         ? data.subjects.map((row) => `<tr>
             <td>${escapeHtml(row.subject_name)}</td>
-            <td>${escapeHtml(row.ca1)}</td><td>${escapeHtml(row.ca2)}</td><td>${escapeHtml(row.exam)}</td>
-            <td>${escapeHtml(row.total)}</td><td>${escapeHtml(row.grade)}</td><td>${escapeHtml(row.comment || "—")}</td>
+            <td>${escapeHtml(row.ca1 ?? "—")}</td><td>${escapeHtml(row.ca2 ?? "—")}</td><td>${escapeHtml(row.exam ?? "—")}</td>
+            <td>${escapeHtml(row.total ?? "—")}</td><td>${escapeHtml(row.grade ?? "—")}</td><td>${escapeHtml(row.comment || "—")}</td>
           </tr>`).join("")
         : `<tr><td colspan="7" class="muted">No results for this selection.</td></tr>`;
       rep.attendance.textContent = data.attendance
