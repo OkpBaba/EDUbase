@@ -63,11 +63,18 @@ test("passwords and login codes", { skip: !url && "set TEST_DATABASE_URL" }, asy
     assert.equal(adminSession.status, 200);
     assert.equal(bursarSession.status, 200);
 
-    // Owners and admins: only the developer resets an owner or admin password.
+    // Owners and admins reset anyone's password, including their own.
     const reset = (token, staffId, password) => call(H, "POST", `/api/dashboard/staff/${staffId}/password`, { token, body: { password } });
-    assert.equal((await reset(ownerSession.token, adminId, "Hijack-123")).status, 403, "an owner cannot reset an admin");
-    assert.equal((await reset(adminSession.token, ownerId, "Hijack-123")).status, 403, "an admin cannot reset an owner");
-    assert.equal((await reset(ownerSession.token, bursarId, "New-Bursar-1")).status, 200, "an owner resets a bursar");
+    assert.equal((await reset(ownerSession.token, adminId, "Admin-Owner-1")).status, 200, "an owner resets an admin");
+    assert.equal((await signIn("OMADM", "Admin-Owner-1")).status, 200, "the admin's new password works");
+    // A reset signs that person out, so each one signs in again before the next step.
+    const freshAdmin = (await signIn("OMADM", "Admin-Owner-1")).token;
+    assert.equal((await reset(freshAdmin, ownerId, "Owner-Admin-1")).status, 200, "an admin resets an owner");
+    assert.equal((await signIn("OMOWN", "Owner-Admin-1")).status, 200, "the owner's new password works");
+    const freshOwner = (await signIn("OMOWN", "Owner-Admin-1")).token;
+    assert.equal((await reset(freshOwner, ownerId, "Owner-Pass-1")).status, 200, "an owner resets their own password");
+    assert.equal((await reset(bursarSession.token, adminId, "Hijack-123")).status, 403, "a bursar cannot reset anyone");
+    assert.equal((await reset((await signIn("OMOWN", "Owner-Pass-1")).token, bursarId, "New-Bursar-1")).status, 200, "an owner resets a bursar");
     assert.equal((await signIn("OMBUR", "New-Bursar-1")).status, 200, "the reset password works");
     assert.equal((await call(H, "POST", `/platform/schools/${id}/staff/${adminId}/password`, { ...dev, body: { password: "Admin-Reset-1" } })).status, 200, "the developer resets an admin");
     assert.equal((await signIn("OMADM", "Admin-Reset-1")).status, 200);
@@ -80,18 +87,16 @@ test("passwords and login codes", { skip: !url && "set TEST_DATABASE_URL" }, asy
     assert.equal((await signIn("OMBUR", "New-Bursar-1")).status, 401, "the old password no longer works");
     assert.equal((await signIn("OMBUR", "Bursar-Mine-1")).status, 200, "the new password works");
 
-    // Each person changes their own login code; codes stay unique in the school.
+    // Staff codes are set by the developer only: nobody inside the school can change one.
     const mine = (await signIn("OMBUR", "Bursar-Mine-1")).token;
-    assert.equal((await call(H, "POST", "/api/dashboard/account/login", { token: mine, body: { current_password: "Bursar-Mine-1", staff_code: "omown" } })).status, 409, "taken code, any case");
-    assert.equal((await call(H, "POST", "/api/dashboard/account/login", { token: mine, body: { current_password: "Bursar-Mine-1", staff_code: "x!" } })).status, 400, "invalid code");
-    assert.equal((await call(H, "POST", "/api/dashboard/account/login", { token: mine, body: { current_password: "bad", staff_code: "OMBURSAR" } })).status, 401);
-    assert.equal((await call(H, "POST", "/api/dashboard/account/login", { token: mine, body: { current_password: "Bursar-Mine-1", staff_code: "OMBURSAR" } })).status, 200);
-    assert.equal((await signIn("OMBUR", "Bursar-Mine-1")).status, 401, "the old code no longer works");
-    assert.equal((await signIn("OMBURSAR", "Bursar-Mine-1")).status, 200, "the new code works");
+    assert.equal((await call(H, "POST", "/api/dashboard/account/login", { token: mine, body: { current_password: "Bursar-Mine-1", staff_code: "OMBURSAR" } })).status, 403, "no self-service login code route");
+    assert.equal((await call(H, "PATCH", "/api/dashboard/staff", { token: mine, body: { id: bursarId, staff_code: "OMBURSAR" } })).status, 403, "a bursar cannot change their own code");
+    assert.equal((await signIn("OMBUR", "Bursar-Mine-1")).status, 200, "the code is unchanged");
 
-    // Admins cannot change an owner's login; the developer can.
+    // Owners and admins cannot change any staff code; the developer can.
     const adminToken = (await signIn("OMADM", "Admin-Reset-1")).token;
     assert.equal((await call(H, "PATCH", "/api/dashboard/staff", { token: adminToken, body: { id: ownerId, staff_code: "OWNERX" } })).status, 403, "admin cannot change an owner's code");
+    assert.equal((await call(H, "PATCH", "/api/dashboard/staff", { token: (await signIn("OMOWN", "Owner-Pass-1")).token, body: { id: bursarId, staff_code: "BURX" } })).status, 403, "owner cannot change a bursar's code");
     assert.equal((await call(H, "POST", `/platform/schools/${id}/staff/${ownerId}/login`, { ...dev, body: { staff_code: "OMOWNER" } })).status, 200, "developer sets the owner's code");
     assert.equal((await signIn("OMOWNER", "Owner-Pass-1")).status, 200, "owner signs in with the new code");
 

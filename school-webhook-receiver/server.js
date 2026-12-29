@@ -748,7 +748,6 @@ app.use("/api/dashboard", resolveSchoolTenant, auth.requireAuth);
 app.post("/api/dashboard/staff/:id/password", auth.setPassword);
 // Each signed-in person changes their own password and login code.
 app.post("/api/dashboard/account/password", auth.changeOwnPassword);
-app.post("/api/dashboard/account/login", auth.changeOwnLogin);
 registerLedgerRoutes(app, { pool });
 
 const STAFF_ROLES = new Set(["owner", "admin", "bursar", "storekeeper", "teacher"]);
@@ -1207,12 +1206,9 @@ app.patch("/api/dashboard/staff", async (req, res) => {
   }
   const id = optionalProfileId(body.id);
   if (!id.valid || id.value === null) return res.status(400).json({ error: "A valid staff id is required" });
+  // Staff codes are set by the developer only; school users change their own password.
   if (Object.prototype.hasOwnProperty.call(body, "staff_code")) {
-    // Owner and admin logins are changed by the developer only.
-    const target = await pool.query("SELECT role FROM staff WHERE id = $1 AND school_id = $2", [id.value, req.schoolId]);
-    if (["owner", "admin"].includes(target.rows[0]?.role)) {
-      return res.status(403).json({ error: "Only the developer can change an owner's or admin's login", code: "role_forbidden" });
-    }
+    return res.status(403).json({ error: "Only the developer can change a staff code", code: "role_forbidden" });
   }
 
   const updates = [];

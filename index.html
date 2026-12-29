@@ -19,7 +19,7 @@
     <div class="actions">
       <input id="searchInput" class="hidden" type="search" placeholder="Search reference or payer..." />
       <span id="actorBadge" class="badge"></span>
-      <button id="myLoginBtn" class="secondary" type="button">My login</button>
+      <button id="myLoginBtn" class="secondary" type="button">My password</button>
       <button id="signOutBtn" class="secondary" type="button">Sign out</button>
       <button id="refreshBtn" class="hidden" type="button">Refresh</button>
     </div>
@@ -133,8 +133,8 @@
 
     <div id="accountView" class="dashboard-view hidden" role="region" aria-labelledby="accountTitle">
       <section class="panel">
-        <h2 id="accountTitle">My login</h2>
-        <p class="muted">Change your own password and login code. You need your current password for either change.</p>
+        <h2 id="accountTitle">My password</h2>
+        <p class="muted">Change your own password. You need your current password. Your staff code is set by the developer and cannot be changed.</p>
         <form id="accountPasswordForm" class="profile-form">
           <h3>Change password</h3>
           <label>Current password<input name="current_password" type="password" required autocomplete="current-password" /></label>
@@ -143,13 +143,6 @@
           <button type="submit">Change password</button>
         </form>
         <p id="accountPasswordMessage" class="profile-message" aria-live="polite"></p>
-        <form id="accountLoginForm" class="profile-form">
-          <h3>Change login code</h3>
-          <label>Current password<input name="current_password" type="password" required autocomplete="current-password" /></label>
-          <label>New login code (3 to 30 letters, numbers or hyphens)<input name="staff_code" maxlength="30" required autocomplete="off" /></label>
-          <button type="submit">Change login code</button>
-        </form>
-        <p id="accountLoginMessage" class="profile-message" aria-live="polite"></p>
       </section>
     </div>
 

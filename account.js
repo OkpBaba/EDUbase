@@ -1,4 +1,4 @@
-// "My login": each signed-in person changes their own password and login code.
+// "My password": each signed-in person changes their own password.
 (() => {
   const $ = (id) => document.getElementById(id);
 
@@ -27,20 +27,4 @@
     }
   });
 
-  $("accountLoginForm").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const message = $("accountLoginMessage");
-    try {
-      const result = await post("/api/dashboard/account/login", {
-        current_password: form.elements.current_password.value,
-        staff_code: form.elements.staff_code.value.trim(),
-      });
-      form.reset();
-      EdubaseActionBar.clearDirty();
-      message.textContent = `Login code changed to ${result.staff_code}. Use it the next time you sign in.`;
-    } catch (err) {
-      message.textContent = `Could not change login code: ${err.message}`;
-    }
-  });
 })();

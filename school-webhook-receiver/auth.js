@@ -55,7 +55,7 @@ const RULES = [
   ["POST", /^\/dashboard\/skills$/, ["teacher"]],
   ["GET", /^\/dashboard\/(score-ratio|result-comments|subject-results|attendance|term-report)$/, ["teacher"]],
   ["POST", /^\/dashboard\/(subject-results|attendance)$/, ["teacher"]],
-  ["POST", /^\/dashboard\/account\/(password|login)$/, ALL],
+  ["POST", /^\/dashboard\/account\/password$/, ALL],
 ];
 
 function roleAllows(role, method, path) {
@@ -196,10 +196,6 @@ function createAuth({ pool, requirePlatformAdminKey }) {
     }
   }
 
-  // Owners and admins can change the login of bursar, storekeeper and teacher accounts only.
-  // The developer changes owner and admin logins from the developer area.
-  const DEVELOPER_ONLY_ROLES = ["owner", "admin"];
-
   async function setPassword(req, res) {
     const password = req.body?.password;
     if (typeof password !== "string" || password.length < 8 || password.length > 200) {
@@ -209,9 +205,6 @@ function createAuth({ pool, requirePlatformAdminKey }) {
     try {
       const { rows } = await pool.query("SELECT role FROM staff WHERE id = $1 AND school_id = $2", [req.params.id, req.schoolId]);
       if (!rows.length) return res.status(404).json({ error: "Staff profile not found" });
-      if (DEVELOPER_ONLY_ROLES.includes(rows[0].role)) {
-        return res.status(403).json({ error: "Only the developer can change an owner's or admin's password", code: "role_forbidden" });
-      }
       await pool.query("UPDATE staff SET password_hash = $1, updated_at = NOW() WHERE id = $2 AND school_id = $3",
         [await hashPassword(password), req.params.id, req.schoolId]);
       await pool.query("DELETE FROM staff_sessions WHERE staff_id = $1 AND school_id = $2", [req.params.id, req.schoolId]);
@@ -222,7 +215,7 @@ function createAuth({ pool, requirePlatformAdminKey }) {
     }
   }
 
-  // Each signed-in person changes their own password, and login code (staff code).
+  // Each signed-in person changes their own password. Staff codes are set by the developer only.
   async function changeOwnPassword(req, res) {
     const staffId = req.actor?.staffId;
     if (!staffId) return res.status(403).json({ error: "Only a staff member with their own login can change it here" });
@@ -246,32 +239,6 @@ function createAuth({ pool, requirePlatformAdminKey }) {
     }
   }
 
-  async function changeOwnLogin(req, res) {
-    const staffId = req.actor?.staffId;
-    if (!staffId) return res.status(403).json({ error: "Only a staff member with their own login can change it here" });
-    const { current_password: current, staff_code: rawCode } = req.body || {};
-    const code = String(rawCode || "").trim();
-    if (!LOGIN_CODE.test(code)) {
-      return res.status(400).json({ error: "Login code: 3 to 30 letters, numbers or hyphens, starting with a letter or number" });
-    }
-    if (typeof current !== "string" || !current) return res.status(400).json({ error: "Enter your current password" });
-    try {
-      const { rows } = await pool.query("SELECT password_hash FROM staff WHERE id = $1 AND school_id = $2", [staffId, req.schoolId]);
-      if (!(await checkPassword(current, rows[0]?.password_hash))) {
-        return res.status(401).json({ error: "Your current password is not right" });
-      }
-      const taken = await pool.query(
-        "SELECT 1 FROM staff WHERE school_id = $1 AND lower(staff_code) = lower($2) AND id <> $3", [req.schoolId, code, staffId]);
-      if (taken.rows.length) return res.status(409).json({ error: "That login code is already used in this school" });
-      await pool.query("UPDATE staff SET staff_code = $1, updated_at = NOW() WHERE id = $2 AND school_id = $3",
-        [code, staffId, req.schoolId]);
-      return res.json({ status: "login_changed", staff_code: code });
-    } catch (err) {
-      console.error("Change login failed", { code: err.code || "unknown" });
-      return res.status(500).json({ error: "Unable to change your login code" });
-    }
-  }
-
   // Developer area: a platform session, or the platform key itself for scripts.
   async function requirePlatform(req, res, next) {
     const token = req.header("x-session-token");
@@ -290,7 +257,7 @@ function createAuth({ pool, requirePlatformAdminKey }) {
     }
   }
 
-  return { requireAuth, requirePlatform, login, logout, setPassword, changeOwnPassword, changeOwnLogin, allowKeyAttempt, platformLogin };
+  return { requireAuth, requirePlatform, login, logout, setPassword, changeOwnPassword, allowKeyAttempt, platformLogin };
 }
 
 module.exports = { createAuth, roleAllows, hashPassword, checkPassword, LOGIN_CODE, validNewPassword, sha256 };

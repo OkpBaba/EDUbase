@@ -105,7 +105,9 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     assert.equal(await status("storekeeper", "POST", "/api/dashboard/ledger", {}), 403);
     assert.equal(await status("bursar", "POST", "/api/dashboard/store-issuances", {}), 403);
     assert.equal(await status("bursar", "POST", `/api/dashboard/staff/${tokens.owner.id}/password`, { password: "hijacked123" }), 403);
-    assert.equal(await status("admin", "POST", `/api/dashboard/staff/${tokens.owner.id}/password`, { password: "hijacked123" }), 403);
+    assert.equal(await status("admin", "POST", `/api/dashboard/staff/${tokens.owner.id}/password`, { password: "password123" }), 200, "an admin can reset an owner's password");
+    // Resetting a password signs that person out, so the owner signs in again.
+    tokens.owner.token = (await call(A, "POST", "/api/auth/login", { body: { staff_code: "owner", password: "password123" } })).token;
     assert.equal(await status("admin", "PATCH", "/api/dashboard/staff", { id: tokens.admin.id, role: "owner" }), 403);
     assert.equal(await status("admin", "PATCH", "/api/dashboard/staff", { id: tokens.owner.id, status: "inactive" }), 404);
 
