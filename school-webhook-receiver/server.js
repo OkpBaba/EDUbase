@@ -33,6 +33,8 @@ const pool = new Pool({
 });
 
 const app = express();
+// Compress responses (HTML, JSON, JS, CSS) before they leave the server.
+app.use(require("compression")());
 const dashboardClients = new Map();
 
 async function logWebhookDelivery({ schoolId, eventType = null, paymentReference = null, outcome, httpStatus, detail = null }) {
