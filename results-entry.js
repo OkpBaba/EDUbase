@@ -370,7 +370,7 @@
 
   // ---- term report for one pupil ----
 
-  const rep = { student: $("resultsStudent"), session: $("resultsSession"), form: $("resultsForm"), summary: $("resultsSummary"), body: $("resultsBody"), attendance: $("reportAttendance"), skills: $("reportSkills") };
+  const rep = { student: $("resultsStudent"), session: $("resultsSession"), form: $("resultsForm"), summary: $("resultsSummary"), body: $("resultsBody"), attendance: $("reportAttendance"), skills: $("reportSkills"), data: null };
 
   function refreshReportSelects() {
     const classIds = myAssignments.unrestricted ? null : new Set(myAssignments.assignments.map((a) => String(a.class_id)));
@@ -387,6 +387,7 @@
     }
     try {
       const data = await profileFetch(`/api/dashboard/term-report?student_id=${encodeURIComponent(rep.student.value)}&session_id=${encodeURIComponent(rep.session.value)}`);
+      rep.data = data;
       const name = `${data.student.first_name} ${data.student.last_name}`;
       rep.summary.textContent = data.subjects.length ? `${name}: ${data.subjects.length} subject(s) recorded this term.` : `${name}: no subject results recorded for this term.`;
       rep.body.innerHTML = data.subjects.length
@@ -409,6 +410,51 @@
       rep.attendance.textContent = "";
       rep.skills.textContent = "";
     }
+  });
+
+  $("printTermReport").addEventListener("click", () => {
+    const data = rep.data;
+    if (!data) {
+      rep.summary.textContent = "View a term report before printing.";
+      return;
+    }
+    const term = academicData.sessions.find((item) => String(item.id) === String(rep.session.value));
+    const schoolClass = academicData.classes.find((item) => String(item.id) === String(data.student.current_class_id));
+    const photo = data.student.passport_photo_url
+      ? `<img src="${escapeHtml(data.student.passport_photo_url)}" alt="Student passport photo" />`
+      : `<div class="print-avatar">${escapeHtml(`${data.student.first_name?.[0] || ""}${data.student.last_name?.[0] || ""}`)}</div>`;
+    const rows = data.subjects.map((row) => `<tr>
+      <td>${escapeHtml(row.subject_name)}</td><td>${escapeHtml(row.ca1 ?? "—")}</td><td>${escapeHtml(row.ca2 ?? "—")}</td>
+      <td>${escapeHtml(row.exam ?? "—")}</td><td>${escapeHtml(row.total ?? "—")}</td><td>${escapeHtml(row.grade ?? "—")}</td>
+      <td>${escapeHtml(row.comment || "—")}</td></tr>`).join("");
+    const area = document.getElementById("reportPrintArea") || document.createElement("section");
+    area.id = "reportPrintArea";
+    area.className = "print-only report-print-area";
+    area.innerHTML = `
+      <header class="report-print-header">${data.school.logo_url ? `<img src="${escapeHtml(data.school.logo_url)}" alt="School logo" />` : ""}
+        <div><h1>${escapeHtml(data.school.name)}</h1><p>${escapeHtml(data.school.motto)}</p><p>${escapeHtml(data.school.address)} ${escapeHtml(data.school.contact)}</p></div></header>
+      <h2>Student Report Card</h2>
+      <div class="report-print-biodata">${photo}<div>
+        <strong>${escapeHtml(`${data.student.first_name} ${data.student.last_name}`)}</strong>
+        <span>Admission No: ${escapeHtml(data.student.admission_number)}</span>
+        <span>Class: ${escapeHtml(schoolClass ? classLabel(schoolClass) : "—")}</span>
+        <span>Sex: ${escapeHtml(data.student.sex || "—")} &nbsp; Date of birth: ${escapeHtml(data.student.date_of_birth || "—")}</span>
+        <span>Term: ${escapeHtml(term ? termLabel(term) : "—")}</span>
+      </div></div>
+      <table class="report-print-table"><thead><tr><th>Subject</th><th>CA1</th><th>CA2</th><th>Exam</th><th>Total</th><th>Grade</th><th>Remark</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="7">No results recorded.</td></tr>'}</tbody></table>
+      <div class="report-print-summary"><strong>Overall total: ${escapeHtml(data.summary.overall_total)}</strong>
+        <strong>Overall average: ${escapeHtml(data.summary.overall_average)}%</strong>
+        <strong>Class position: —</strong></div>
+      <p>Attendance: ${data.attendance ? `${escapeHtml(data.attendance.times_present)} of ${escapeHtml(data.attendance.times_school_opened)} school days` : "Not recorded"}.</p>
+      <p>Class teacher remark: ______________________________________________</p>
+      <p>Principal remark: _________________________________________________</p>
+      <div class="report-print-signatures"><span>Class Teacher Signature</span><span>Principal Signature</span></div>
+      <p>Next term resumption date: ____________________</p>`;
+    if (!area.isConnected) document.body.append(area);
+    document.body.classList.add("printing-report");
+    window.addEventListener("afterprint", () => document.body.classList.remove("printing-report"), { once: true });
+    window.print();
   });
 
   // ---- admin: score ratios ----

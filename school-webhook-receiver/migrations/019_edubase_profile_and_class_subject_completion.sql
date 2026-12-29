@@ -1,0 +1,11 @@
+BEGIN;
+
+ALTER TABLE students
+  ADD COLUMN IF NOT EXISTS house_address TEXT;
+ALTER TABLE staff
+  ADD COLUMN IF NOT EXISTS house_address TEXT;
+
+ALTER TABLE class_subjects
+  ADD COLUMN IF NOT EXISTS is_compulsory BOOLEAN NOT NULL DEFAULT TRUE;
+
+COMMIT;

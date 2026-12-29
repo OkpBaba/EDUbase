@@ -68,3 +68,14 @@ Each school points its provider at `https://<school address>/webhooks/moniepoint
 ## Care
 Payments, ledger lines and store issuances are permanent. `npm run verify` writes test payments, and
 only does so when the database is local.
+
+## Disposable PostgreSQL integration tests
+Set `TEST_DATABASE_URL` to an empty disposable PostgreSQL database, then run:
+
+```powershell
+cd school-webhook-receiver
+$env:TEST_DATABASE_URL="postgres://..."
+npm run test:db
+```
+
+The database is expected to be disposable: the integration suite runs migrations and creates isolated test schools. Do not point this command at production.

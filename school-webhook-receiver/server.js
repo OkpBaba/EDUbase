@@ -11,6 +11,7 @@ const { registerLedgerRoutes } = require("./ledger");
 const { sslFor } = require("./db-ssl");
 const grading = require("./grading");
 const scoring = require("./results");
+const photoStore = require("./photo-store");
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -703,7 +704,7 @@ app.post(
 );
 
 // JSON middleware for any non-webhook routes
-app.use(express.json());
+app.use(express.json({ limit: "3mb" }));
 
 const auth = createAuth({ pool, requirePlatformAdminKey });
 
@@ -752,6 +753,43 @@ app.post("/api/dashboard/staff/:id/password", auth.setPassword);
 app.post("/api/dashboard/account/password", auth.changeOwnPassword);
 registerLedgerRoutes(app, { pool });
 
+async function uploadProfilePhoto(req, res, table) {
+  if (!["owner", "admin"].includes(req.actor.role)) {
+    return res.status(403).json({ error: "Only owners and admins can update passport photos" });
+  }
+  const id = requiredAcademicId(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid profile id" });
+  const raw = req.body?.passport_photo_url || req.body?.photo;
+  const parsed = photoStore.parsePhoto(raw);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  try {
+    const record = await pool.query(
+      `SELECT id FROM ${table} WHERE id = $1 AND school_id = $2`,
+      [id, req.schoolId]
+    );
+    if (!record.rows.length) return res.status(404).json({ error: "Profile not found" });
+    const url = await photoStore.storePhoto({
+      ...parsed.value,
+      schoolId: req.schoolId,
+      recordType: table,
+      recordId: id,
+    });
+    await pool.query(
+      `UPDATE ${table} SET passport_photo_url = $1, updated_at = NOW() WHERE id = $2 AND school_id = $3`,
+      [url, id, req.schoolId]
+    );
+    return res.json({ passport_photo_url: url });
+  } catch (err) {
+    console.error("Passport photo upload failed", { code: err.code || "unknown" });
+    return res.status(500).json({ error: "Unable to store passport photo" });
+  }
+}
+
+app.post("/api/students/:id/photo", resolveSchoolTenant, auth.requireAuth, (req, res) =>
+  uploadProfilePhoto(req, res, "students"));
+app.post("/api/staff/:id/photo", resolveSchoolTenant, auth.requireAuth, (req, res) =>
+  uploadProfilePhoto(req, res, "staff"));
+
 const STAFF_ROLES = new Set(["owner", "admin", "bursar", "storekeeper", "teacher"]);
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -776,6 +814,14 @@ function optionalProfileId(value) {
     ? { valid: true, value: id }
     : { valid: false, value: null };
 }
+
+const STUDENT_BIODATA_FIELDS = [
+  "sex", "date_of_birth", "religion", "house_address", "medical_conditions",
+  "blood_group", "genotype", "emergency_contact_name", "emergency_contact_phone",
+  "next_of_kin_name", "next_of_kin_phone", "passport_photo_url",
+];
+
+const STAFF_BIODATA_FIELDS = [...STUDENT_BIODATA_FIELDS];
 
 function validOptionalEmail(value) {
   return value === null || value === undefined || value === "" || (typeof value === "string" && EMAIL_PATTERN.test(value));
@@ -804,6 +850,186 @@ app.get("/api/dashboard/classes", async (req, res) => {
     return res.json({ classes: rows });
   } catch (err) {
     return handleProfileWriteError(res, err, "Failed to load classes");
+  }
+});
+
+app.get("/api/dashboard/class-subjects", async (req, res) => {
+  const classId = requiredAcademicId(req.query.class_id);
+  if (!classId) return res.status(400).json({ error: "class_id is required" });
+  try {
+    const { rows } = await pool.query(
+      `SELECT cs.id, cs.subject_id, s.name, s.code
+       FROM class_subjects cs
+       JOIN subjects s ON s.id = cs.subject_id AND s.school_id = cs.school_id
+       WHERE cs.school_id = ${tenantIdSql(req)} AND cs.class_id = $1
+       ORDER BY s.name, s.code`,
+      [classId]
+    );
+    return res.json({ subjects: rows });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load class subjects");
+  }
+});
+
+app.post("/api/dashboard/class-subjects", async (req, res) => {
+  const body = req.body;
+  if (!isObjectBody(body) || hasUnexpectedFields(body, new Set(["class_id", "subject_ids", "copy_from_class_id"]))) {
+    return res.status(400).json({ error: "Invalid class subject fields" });
+  }
+  const classId = requiredAcademicId(body.class_id);
+  const copyFromId = requiredAcademicId(body.copy_from_class_id);
+  if (!classId) return res.status(400).json({ error: "A valid class_id is required" });
+  if (!Array.isArray(body.subject_ids) && !copyFromId) {
+    return res.status(400).json({ error: "subject_ids must be a list" });
+  }
+  const subjectIds = Array.isArray(body.subject_ids)
+    ? body.subject_ids.map(requiredAcademicId).filter(Boolean)
+    : [];
+  if (subjectIds.length !== new Set(subjectIds).size || subjectIds.length > 100) {
+    return res.status(400).json({ error: "Subject ids are invalid" });
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const school = tenantIdSql(req);
+    const classCheck = await client.query(
+      `SELECT id FROM classes WHERE school_id = ${school} AND id = $1`, [classId]
+    );
+    if (!classCheck.rows.length) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Class not found" });
+    }
+    let ids = subjectIds;
+    if (copyFromId) {
+      const copied = await client.query(
+        `SELECT subject_id FROM class_subjects WHERE school_id = ${school} AND class_id = $1`, [copyFromId]
+      );
+      ids = copied.rows.map((row) => row.subject_id);
+    }
+    if (ids.length) {
+      const valid = await client.query(
+        `SELECT id FROM subjects WHERE school_id = ${school} AND id = ANY($1::bigint[])`, [ids]
+      );
+      if (valid.rows.length !== new Set(ids).size) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Some subjects do not belong to this school" });
+      }
+    }
+    await client.query(`DELETE FROM class_subjects WHERE school_id = ${school} AND class_id = $1`, [classId]);
+    for (const subjectId of new Set(ids)) {
+      await client.query(
+        `INSERT INTO class_subjects (school_id, class_id, subject_id) VALUES (${school}, $1, $2)
+         ON CONFLICT (school_id, class_id, subject_id) DO NOTHING`,
+        [classId, subjectId]
+      );
+    }
+    await client.query("COMMIT");
+    return res.json({ ok: true, subject_ids: [...new Set(ids)] });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    return handleAcademicError(res, err, "Failed to save class subjects");
+  } finally {
+    client.release();
+  }
+});
+
+app.get("/api/classes/:classId/subjects", resolveSchoolTenant, auth.requireAuth, async (req, res) => {
+  const classId = requiredAcademicId(req.params.classId);
+  if (!classId) return res.status(400).json({ error: "Invalid class id" });
+  try {
+    const classRows = await pool.query(
+      "SELECT id FROM classes WHERE id = $1 AND school_id = $2",
+      [classId, req.schoolId]
+    );
+    if (!classRows.rows.length) return res.status(404).json({ error: "Class not found" });
+    const { rows } = await pool.query(
+      `SELECT cs.id, cs.subject_id, cs.is_compulsory, s.name, s.code
+       FROM class_subjects cs
+       JOIN subjects s ON s.id = cs.subject_id AND s.school_id = cs.school_id
+       WHERE cs.school_id = $1 AND cs.class_id = $2
+       ORDER BY s.name, s.code`,
+      [req.schoolId, classId]
+    );
+    return res.json({ subjects: rows });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load class subjects");
+  }
+});
+
+app.post("/api/classes/:classId/subjects", resolveSchoolTenant, auth.requireAuth, async (req, res) => {
+  if (!["owner", "admin"].includes(req.actor.role)) return res.status(403).json({ error: "Only owners and admins can assign subjects" });
+  const classId = requiredAcademicId(req.params.classId);
+  if (!classId) return res.status(400).json({ error: "Invalid class id" });
+  const subjectIds = Array.isArray(req.body?.subject_ids)
+    ? req.body.subject_ids.map(requiredAcademicId).filter(Boolean)
+    : [];
+  const copyFromClassId = requiredAcademicId(req.body?.copy_from_class_id);
+  if (!Array.isArray(req.body?.subject_ids) && !copyFromClassId) {
+    return res.status(400).json({ error: "subject_ids must be a list" });
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const classRows = await client.query(
+      "SELECT id FROM classes WHERE id = $1 AND school_id = $2", [classId, req.schoolId]
+    );
+    if (!classRows.rows.length) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Class not found" });
+    }
+    let ids = subjectIds;
+    if (copyFromClassId) {
+      const copyRows = await client.query(
+        "SELECT subject_id FROM class_subjects WHERE school_id = $1 AND class_id = $2",
+        [req.schoolId, copyFromClassId]
+      );
+      ids = copyRows.rows.map((row) => row.subject_id);
+    }
+    if (ids.length) {
+      const valid = await client.query(
+        "SELECT id FROM subjects WHERE school_id = $1 AND id = ANY($2::bigint[])",
+        [req.schoolId, ids]
+      );
+      if (valid.rows.length !== new Set(ids).size) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Some subjects do not belong to this school" });
+      }
+    }
+    await client.query(
+      "DELETE FROM class_subjects WHERE school_id = $1 AND class_id = $2",
+      [req.schoolId, classId]
+    );
+    for (const subjectId of new Set(ids)) {
+      await client.query(
+        `INSERT INTO class_subjects (school_id, class_id, subject_id)
+         VALUES ($1, $2, $3) ON CONFLICT (school_id, class_id, subject_id) DO NOTHING`,
+        [req.schoolId, classId, subjectId]
+      );
+    }
+    await client.query("COMMIT");
+    return res.json({ ok: true, subject_ids: [...new Set(ids)] });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    return handleAcademicError(res, err, "Failed to save class subjects");
+  } finally {
+    client.release();
+  }
+});
+
+app.delete("/api/classes/:classId/subjects/:subjectId", resolveSchoolTenant, auth.requireAuth, async (req, res) => {
+  if (!["owner", "admin"].includes(req.actor.role)) return res.status(403).json({ error: "Only owners and admins can assign subjects" });
+  const classId = requiredAcademicId(req.params.classId);
+  const subjectId = requiredAcademicId(req.params.subjectId);
+  if (!classId || !subjectId) return res.status(400).json({ error: "Invalid class or subject id" });
+  try {
+    const result = await pool.query(
+      "DELETE FROM class_subjects WHERE school_id = $1 AND class_id = $2 AND subject_id = $3",
+      [req.schoolId, classId, subjectId]
+    );
+    if (!result.rowCount) return res.status(404).json({ error: "Class subject not found" });
+    return res.json({ ok: true });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to remove class subject");
   }
 });
 
@@ -976,6 +1202,7 @@ app.post("/api/dashboard/students", async (req, res) => {
   const allowedFields = new Set([
     "admission_number", "first_name", "last_name", "current_class_id",
     "guardian_name", "guardian_phone", "guardian_email", "status",
+    ...STUDENT_BIODATA_FIELDS,
   ]);
   if (!isObjectBody(body) || hasUnexpectedFields(body, allowedFields)) {
     return res.status(400).json({ error: "Invalid student fields" });
@@ -988,6 +1215,18 @@ app.post("/api/dashboard/students", async (req, res) => {
   const guardianPhone = optionalProfileText(body.guardian_phone);
   const guardianEmail = optionalProfileText(body.guardian_email);
   const status = body.status === undefined ? "active" : requiredProfileText(body.status);
+  const biodata = {};
+  for (const field of STUDENT_BIODATA_FIELDS) {
+    if (field === "passport_photo_url") {
+      const photo = photoStore.parsePhoto(body[field]);
+      if (photo.error) return res.status(400).json({ error: photo.error });
+      biodata[field] = photo.value?.dataUrl || null;
+    } else {
+      const value = optionalProfileText(body[field]);
+      if (!value.valid) return res.status(400).json({ error: `Invalid ${field}` });
+      biodata[field] = value.value;
+    }
+  }
   if (
     !admissionNumber || !firstName || !lastName || !classId.valid ||
     !guardianName.valid || !guardianPhone.valid || !guardianEmail.valid ||
@@ -999,8 +1238,10 @@ app.post("/api/dashboard/students", async (req, res) => {
   try {
     const { rows } = await pool.query(
       `INSERT INTO students
-        (admission_number, first_name, last_name, current_class_id, guardian_name, guardian_phone, guardian_email, status, school_id)
-       SELECT $1, $2, $3, $4, $5, $6, $7, $8, ${tenantIdSql(req)}
+        (admission_number, first_name, last_name, current_class_id, guardian_name, guardian_phone, guardian_email, status,
+         sex, date_of_birth, religion, house_address, medical_conditions, blood_group, genotype,
+         emergency_contact_name, emergency_contact_phone, next_of_kin_name, next_of_kin_phone, passport_photo_url, school_id)
+       SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, ${tenantIdSql(req)}
        WHERE $4::BIGINT IS NULL OR EXISTS (
          SELECT 1 FROM classes WHERE id = $4 AND school_id = ${tenantIdSql(req)}
        )
@@ -1014,6 +1255,18 @@ app.post("/api/dashboard/students", async (req, res) => {
         guardianPhone.value,
         guardianEmail.value,
         status,
+        biodata.sex,
+        biodata.date_of_birth,
+        biodata.religion,
+        biodata.house_address,
+        biodata.medical_conditions,
+        biodata.blood_group,
+        biodata.genotype,
+        biodata.emergency_contact_name,
+        biodata.emergency_contact_phone,
+        biodata.next_of_kin_name,
+        biodata.next_of_kin_phone,
+        biodata.passport_photo_url,
       ]
     );
     if (!rows.length) return res.status(404).json({ error: "Class not found" });
@@ -1028,6 +1281,7 @@ app.patch("/api/dashboard/students", async (req, res) => {
   const fields = new Set([
     "id", "admission_number", "first_name", "last_name", "current_class_id",
     "guardian_name", "guardian_phone", "guardian_email", "status",
+    ...STUDENT_BIODATA_FIELDS,
   ]);
   if (!isObjectBody(body) || hasUnexpectedFields(body, fields)) {
     return res.status(400).json({ error: "Invalid student fields" });
@@ -1058,6 +1312,16 @@ app.patch("/api/dashboard/students", async (req, res) => {
     }
     updates.push(`${field} = $${values.length + 1}`);
     values.push(value.value);
+  }
+  for (const field of STUDENT_BIODATA_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(body, field)) continue;
+    const value = field === "passport_photo_url"
+      ? photoStore.parsePhoto(body[field])
+      : optionalProfileText(body[field]);
+    if (field === "passport_photo_url" && value.error) return res.status(400).json({ error: value.error });
+    if (field !== "passport_photo_url" && !value.valid) return res.status(400).json({ error: `${field} is invalid` });
+    updates.push(`${field} = $${values.length + 1}`);
+    values.push(field === "passport_photo_url" ? value.value.dataUrl : value.value);
   }
   if (!updates.length) return res.status(400).json({ error: "At least one student field must be provided" });
   let classCondition = "";
@@ -1114,7 +1378,10 @@ app.get("/api/dashboard/students/:id", async (req, res) => {
 app.get("/api/dashboard/staff", async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at,
+      `SELECT id, staff_code, first_name, last_name, role, email, phone, status,
+              sex, date_of_birth, religion, house_address, medical_conditions, blood_group, genotype,
+              emergency_contact_name, emergency_contact_phone, next_of_kin_name, next_of_kin_phone,
+              passport_photo_url, created_at, updated_at,
               (password_hash IS NOT NULL) AS has_login
        FROM staff WHERE school_id = ${tenantIdSql(req)}
        ORDER BY last_name, first_name, staff_code`
@@ -1129,7 +1396,7 @@ app.get("/api/dashboard/staff", async (req, res) => {
 
 app.post("/api/dashboard/staff", async (req, res) => {
   const body = req.body;
-  const allowedFields = new Set(["staff_code", "first_name", "last_name", "role", "email", "phone", "status", "class_ids"]);
+  const allowedFields = new Set(["staff_code", "first_name", "last_name", "role", "email", "phone", "status", "class_ids", ...STAFF_BIODATA_FIELDS]);
   if (!isObjectBody(body) || hasUnexpectedFields(body, allowedFields)) {
     return res.status(400).json({ error: "Invalid staff fields" });
   }
@@ -1140,6 +1407,18 @@ app.post("/api/dashboard/staff", async (req, res) => {
   const email = optionalProfileText(body.email);
   const phone = optionalProfileText(body.phone);
   const status = body.status === undefined ? "active" : requiredProfileText(body.status);
+  const biodata = {};
+  for (const field of STAFF_BIODATA_FIELDS) {
+    if (field === "passport_photo_url") {
+      const photo = photoStore.parsePhoto(body[field]);
+      if (photo.error) return res.status(400).json({ error: photo.error });
+      biodata[field] = photo.value?.dataUrl || null;
+    } else {
+      const value = optionalProfileText(body[field]);
+      if (!value.valid) return res.status(400).json({ error: `Invalid ${field}` });
+      biodata[field] = value.value;
+    }
+  }
   const classIds = body.class_ids === undefined ? [] : body.class_ids;
   if (
     !staffCode || !firstName || !lastName || !role || !STAFF_ROLES.has(role) ||
@@ -1178,10 +1457,19 @@ app.post("/api/dashboard/staff", async (req, res) => {
       }
     }
     const { rows } = await client.query(
-      `INSERT INTO staff (staff_code, first_name, last_name, role, email, phone, status, school_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, ${tenantIdSql(req)})
-       RETURNING id, staff_code, first_name, last_name, role, email, phone, status, created_at, updated_at`,
-      [staffCode, firstName, lastName, role, email.value, phone.value, status]
+      `INSERT INTO staff (staff_code, first_name, last_name, role, email, phone, status,
+         sex, date_of_birth, religion, house_address, medical_conditions, blood_group, genotype,
+         emergency_contact_name, emergency_contact_phone, next_of_kin_name, next_of_kin_phone, passport_photo_url, school_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, ${tenantIdSql(req)})
+       RETURNING id, staff_code, first_name, last_name, role, email, phone, status,
+         sex, date_of_birth, religion, house_address, medical_conditions, blood_group, genotype,
+         emergency_contact_name, emergency_contact_phone, next_of_kin_name, next_of_kin_phone, passport_photo_url,
+         created_at, updated_at`,
+      [staffCode, firstName, lastName, role, email.value, phone.value, status,
+       biodata.sex, biodata.date_of_birth, biodata.religion, biodata.house_address,
+       biodata.medical_conditions, biodata.blood_group, biodata.genotype,
+       biodata.emergency_contact_name, biodata.emergency_contact_phone,
+       biodata.next_of_kin_name, biodata.next_of_kin_phone, biodata.passport_photo_url]
     );
     if (classIds.length) {
       await client.query(
@@ -1202,7 +1490,7 @@ app.post("/api/dashboard/staff", async (req, res) => {
 
 app.patch("/api/dashboard/staff", async (req, res) => {
   const body = req.body;
-  const fields = new Set(["id", "staff_code", "first_name", "last_name", "role", "email", "phone", "status"]);
+  const fields = new Set(["id", "staff_code", "first_name", "last_name", "role", "email", "phone", "status", ...STAFF_BIODATA_FIELDS]);
   if (!isObjectBody(body) || hasUnexpectedFields(body, fields)) {
     return res.status(400).json({ error: "Invalid staff fields" });
   }
@@ -1232,6 +1520,16 @@ app.patch("/api/dashboard/staff", async (req, res) => {
     }
     updates.push(`${field} = $${values.length + 1}`);
     values.push(value.value);
+  }
+  for (const field of STAFF_BIODATA_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(body, field)) continue;
+    const value = field === "passport_photo_url"
+      ? photoStore.parsePhoto(body[field])
+      : optionalProfileText(body[field]);
+    if (field === "passport_photo_url" && value.error) return res.status(400).json({ error: value.error });
+    if (field !== "passport_photo_url" && !value.valid) return res.status(400).json({ error: `${field} is invalid` });
+    updates.push(`${field} = $${values.length + 1}`);
+    values.push(field === "passport_photo_url" ? value.value.dataUrl : value.value);
   }
   if (!updates.length) return res.status(400).json({ error: "At least one staff field must be provided" });
   values.push(id.value);
@@ -1789,6 +2087,19 @@ app.get("/api/dashboard/subject-results", async (req, res) => {
     const scope = await teacherScope(req);
     if (scope && !scope.canTeach(triple.classId, triple.subjectId)) return notAssigned(res);
     const school = tenantIdSql(req);
+    const mapped = await pool.query(
+      `SELECT 1 FROM class_subjects WHERE school_id = ${school} AND class_id = $1 AND subject_id = $2`,
+      [triple.classId, triple.subjectId]
+    );
+    if (!mapped.rows.length) return res.status(400).json({ error: "This subject is not assigned to the class" });
+    await pool.query(
+      `INSERT INTO subject_enrolments (school_id, session_id, class_id, subject_id, student_id)
+       SELECT ${school}, $1, $2, $3, id
+       FROM students
+       WHERE school_id = ${school} AND current_class_id = $2 AND status = 'active'
+       ON CONFLICT (school_id, session_id, class_id, subject_id, student_id) DO NOTHING`,
+      [triple.sessionId, triple.classId, triple.subjectId]
+    );
     const [students, ratio, comments, scale] = await Promise.all([
       pool.query(
         `SELECT s.id AS student_id, s.admission_number, s.first_name, s.last_name,
@@ -1902,11 +2213,11 @@ app.get("/api/dashboard/class-broadsheet", async (req, res) => {
     const school = tenantIdSql(req);
     const [subjects, students, results] = await Promise.all([
       pool.query(
-        `SELECT DISTINCT sub.id, sub.name, sub.code FROM subject_enrolments e
-         JOIN subjects sub ON sub.id = e.subject_id AND sub.school_id = e.school_id
-         WHERE e.school_id = ${school} AND e.session_id = $1 AND e.class_id = $2
+        `SELECT sub.id, sub.name, sub.code FROM class_subjects cs
+         JOIN subjects sub ON sub.id = cs.subject_id AND sub.school_id = cs.school_id
+         WHERE cs.school_id = ${school} AND cs.class_id = $1
          ORDER BY sub.name`,
-        [sessionId, classId]
+        [classId]
       ),
       pool.query(
         `SELECT id AS student_id, admission_number, first_name, last_name FROM students
@@ -1956,6 +2267,32 @@ app.get("/api/dashboard/attendance", async (req, res) => {
     return res.json({ students: rows });
   } catch (err) {
     return handleAcademicError(res, err, "Failed to load attendance");
+  }
+});
+
+app.get("/api/dashboard/class-print-roster", async (req, res) => {
+  const classId = requiredAcademicId(req.query.class_id);
+  const sessionId = requiredAcademicId(req.query.session_id);
+  if (!classId || !sessionId) return res.status(400).json({ error: "class_id and session_id are required" });
+  try {
+    const scope = await teacherScope(req);
+    if (scope && !scope.classIds.has(String(classId))) return notAssigned(res);
+    const { rows } = await pool.query(
+      `SELECT id, admission_number, first_name, last_name
+       FROM students
+       WHERE school_id = ${tenantIdSql(req)} AND current_class_id = $1 AND status = 'active'
+       ORDER BY last_name, first_name, admission_number`,
+      [classId]
+    );
+    const session = await pool.query(
+      `SELECT id, session_name, term FROM academic_sessions
+       WHERE id = $1 AND school_id = ${tenantIdSql(req)}`,
+      [sessionId]
+    );
+    if (!session.rows.length) return res.status(404).json({ error: "Term not found" });
+    return res.json({ students: rows, session: session.rows[0] });
+  } catch (err) {
+    return handleAcademicError(res, err, "Failed to load class print roster");
   }
 });
 
@@ -2023,18 +2360,31 @@ app.get("/api/dashboard/term-report", async (req, res) => {
   try {
     const school = tenantIdSql(req);
     const student = await pool.query(
-      `SELECT id, admission_number, first_name, last_name, current_class_id FROM students WHERE id = $1 AND school_id = ${school}`,
+      `SELECT s.id, s.admission_number, s.first_name, s.last_name, s.current_class_id, s.sex, s.date_of_birth,
+              s.house_address, s.passport_photo_url, c.name AS class_name, c.level AS class_level, c.section AS class_section
+       FROM students s
+       LEFT JOIN classes c ON c.id = s.current_class_id AND c.school_id = s.school_id
+       WHERE s.id = $1 AND s.school_id = ${school}`,
       [studentId]
     );
     if (!student.rows.length) return res.status(404).json({ error: "Student not found" });
     const scope = await teacherScope(req);
     if (scope && !scope.classIds.has(String(student.rows[0].current_class_id))) return notAssigned(res);
-    const [subjects, attendance, ratings, note] = await Promise.all([
+    const [subjects, attendance, ratings, note, schoolRow, termRow, classSummary] = await Promise.all([
       pool.query(
-        `SELECT sub.name AS subject_name, r.ca1, r.ca2, r.exam, r.total, r.grade, r.comment
-         FROM subject_results r JOIN subjects sub ON sub.id = r.subject_id AND sub.school_id = r.school_id
-         WHERE r.school_id = ${school} AND r.student_id = $1 AND r.session_id = $2
-         ORDER BY sub.name`, [studentId, sessionId]),
+        `SELECT sub.id AS subject_id, sub.name AS subject_name, r.ca1, r.ca2, r.exam, r.total, r.grade, r.comment
+         FROM (
+           SELECT DISTINCT subject_id FROM class_subjects
+           WHERE school_id = ${school} AND class_id = $3
+           UNION
+           SELECT DISTINCT subject_id FROM subject_results
+           WHERE school_id = ${school} AND student_id = $1 AND session_id = $2
+         ) assigned
+         JOIN subjects sub ON sub.id = assigned.subject_id AND sub.school_id = ${school}
+         LEFT JOIN subject_results r ON r.school_id = ${school} AND r.student_id = $1
+           AND r.session_id = $2 AND r.class_id = $3 AND r.subject_id = assigned.subject_id
+         ORDER BY sub.name`,
+        [studentId, sessionId, student.rows[0].current_class_id]),
       pool.query(
         `SELECT times_present, times_school_opened FROM student_attendance
          WHERE school_id = ${school} AND student_id = $1 AND session_id = $2`, [studentId, sessionId]),
@@ -2044,10 +2394,54 @@ app.get("/api/dashboard/term-report", async (req, res) => {
       pool.query(
         `SELECT strengths FROM student_term_notes WHERE school_id = ${school} AND student_id = $1 AND session_id = $2`,
         [studentId, sessionId]),
+      pool.query(`SELECT name, home_page, portal_page FROM schools WHERE id = ${school}`),
+      pool.query(
+        `SELECT id, session_name, term FROM academic_sessions WHERE id = $1 AND school_id = ${school}`,
+        [sessionId]
+      ),
+      pool.query(
+        `SELECT student_id, AVG(total) AS average
+         FROM subject_results
+         WHERE school_id = ${school} AND session_id = $1 AND class_id = $2 AND total IS NOT NULL
+         GROUP BY student_id
+         ORDER BY average DESC`,
+        [sessionId, student.rows[0].current_class_id]
+      ),
     ]);
+    const totals = subjects.rows.map((row) => Number(row.total)).filter(Number.isFinite);
+    const overallTotal = totals.reduce((sum, value) => sum + value, 0);
+    const averages = classSummary.rows.map((row) => Number(row.average));
+    const position = classSummary.rows.findIndex((row) => String(row.student_id) === String(studentId)) + 1;
+    const settings = schoolRow.rows[0]?.home_page || schoolRow.rows[0]?.portal_page || {};
+    const subjectRows = subjects.rows.map((row) => ({
+      ...row,
+      average: row.total === null ? null : Number(row.total),
+      position: row.total === null ? null : position,
+    }));
     return res.json({
       student: student.rows[0],
-      subjects: subjects.rows,
+      student_class: {
+        name: [student.rows[0].class_level, student.rows[0].class_name, student.rows[0].class_section].filter(Boolean).join(" "),
+      },
+      term: termRow.rows[0] || null,
+      subjects: subjectRows,
+      summary: {
+        overall_total: overallTotal,
+        overall_average: totals.length ? Number((overallTotal / totals.length).toFixed(2)) : 0,
+        position: position || null,
+        class_average: averages.length ? Number((averages.reduce((sum, value) => sum + value, 0) / averages.length).toFixed(2)) : 0,
+      },
+      school: {
+        name: schoolRow.rows[0]?.name || "",
+        motto: settings.motto || settings.tagline || "",
+        address: settings.address || "",
+        contact: settings.contact || "",
+        logo_url: settings.logo_url || "",
+        accent_color: settings.accent_color || settings.primary_color || "#d4af37",
+        principal_name: settings.principal_name || "",
+        principal_signature_url: settings.principal_signature_url || "",
+        next_term_resumption_date: settings.next_term_resumption_date || "",
+      },
       attendance: attendance.rows[0] || null,
       ratings: ratings.rows,
       strengths: note.rows[0]?.strengths || "",
@@ -3050,9 +3444,13 @@ for (const [route, file] of [
   ["/action-bar.js", "action-bar.js"],
   ["/results-entry.js", "results-entry.js"],
   ["/account.js", "account.js"],
+  ["/result-print.js", "result-print.js"],
 ]) {
   app.get(route, (req, res) => res.sendFile(path.join(FRONTEND_DIR, file)));
 }
+
+app.get(/^\/results\/print(?:\/class)?\/[^/]+\/[^/]+$/, (req, res) =>
+  res.sendFile(path.join(FRONTEND_DIR, "result-print.html")));
 
 // Self-hosted interface font (Inter), so pages do not depend on an outside font service.
 app.get(/^\/fonts\/inter-latin-(400|500|600|700)-normal\.woff2$/, (req, res) => {

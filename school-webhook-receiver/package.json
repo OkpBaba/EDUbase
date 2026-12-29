@@ -6,7 +6,9 @@
     "start": "node server.js",
     "migrate": "node migrate.js",
     "verify": "node verify-webhook.js",
-    "test": "node --test"
+    "test": "node --test",
+    "test:db": "node --test test/accounts.test.js test/e2e.test.js test/subject-results.test.js",
+    "seed:pilot": "node scripts/seed-pilot.js"
   },
   "dependencies": {
     "compression": "^1.8.2",

@@ -74,12 +74,80 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     }
     assert.equal((await call(A, "POST", "/webhooks/moniepoint", { body: pay, headers: sign("alpha-secret") })).status, 200);
 
+    const racePayload = JSON.stringify({
+      eventType: "SUCCESSFUL_TRANSACTION",
+      eventData: { transactionReference: "A-RACE", amountPaid: 250, paymentStatus: "PAID" },
+    });
+    const raceSign = (secret) => ({ "monnify-signature": crypto.createHmac("sha512", secret).update(racePayload).digest("hex") });
+    const raceResponses = await Promise.all([
+      call(A, "POST", "/webhooks/moniepoint", { body: racePayload, headers: raceSign("alpha-secret") }),
+      call(A, "POST", "/webhooks/moniepoint", { body: racePayload, headers: raceSign("alpha-secret") }),
+    ]);
+    assert.deepEqual(raceResponses.map((response) => response.status), [200, 200]);
+    const raceTickets = await pool.query(
+      "SELECT payment_reference FROM payment_tickets WHERE school_id = $1 AND payment_reference = $2",
+      [alpha.school.id, "A-RACE"]
+    );
+    assert.equal(raceTickets.rows.length, 1, "concurrent webhook replay creates exactly one ticket");
+
+    await assert.rejects(pool.query(
+      "UPDATE payment_tickets SET amount_paid = 999 WHERE school_id = $1 AND payment_reference = $2",
+      [alpha.school.id, "A-1"]
+    ), /immutable/i);
+    await assert.rejects(pool.query(
+      "DELETE FROM payment_tickets WHERE school_id = $1 AND payment_reference = $2",
+      [alpha.school.id, "A-1"]
+    ), /immutable/i);
+    await assert.rejects(pool.query("TRUNCATE payment_tickets"), /immutable/i);
+
+    const ledgerInsert = await pool.query(
+      `INSERT INTO ledger_entries (
+         school_id, school_owner_id, payment_reference, student_class, receipt_reference,
+         item_name, quantity, unit_amount, amount, currency
+       ) VALUES ($1, $2, $3, 'Primary 1', 'PILOT-RCP', 'Books', 1, 100, 100, 'NGN')
+       RETURNING id`,
+      [alpha.school.id, String(alpha.school.id), "A-1"]
+    );
+    await assert.rejects(pool.query("UPDATE ledger_entries SET amount = 999 WHERE id = $1", [ledgerInsert.rows[0].id]), /append-only/i);
+    await assert.rejects(pool.query("DELETE FROM ledger_entries WHERE id = $1", [ledgerInsert.rows[0].id]), /append-only/i);
+    await assert.rejects(pool.query("TRUNCATE ledger_entries"), /append-only/i);
+
     // The same codes must work in two schools.
     for (const [host, session] of [[A, owner], [B, betaOwner]]) {
       assert.equal((await call(host, "POST", "/api/dashboard/subjects", { ...session, body: { name: "Maths", code: "MTH" } })).status, 201);
       assert.equal((await call(host, "POST", "/api/dashboard/students", { ...session, body: { admission_number: "001", first_name: "Ada", last_name: "Obi" } })).status, 201);
     }
     const student = (await call(A, "GET", "/api/dashboard/students", owner)).students[0];
+
+    const classRow = await pool.query(
+      "INSERT INTO classes (school_id, name, level) VALUES ($1, 'Constraint Class', 'Test') RETURNING id",
+      [alpha.school.id]
+    );
+    const subjectRow = await pool.query(
+      "INSERT INTO subjects (school_id, name, code) VALUES ($1, 'Constraint Subject', 'CON') RETURNING id",
+      [alpha.school.id]
+    );
+    await pool.query(
+      "INSERT INTO class_subjects (school_id, class_id, subject_id) VALUES ($1, $2, $3)",
+      [alpha.school.id, classRow.rows[0].id, subjectRow.rows[0].id]
+    );
+    await assert.rejects(pool.query(
+      "INSERT INTO class_subjects (school_id, class_id, subject_id) VALUES ($1, $2, $3)",
+      [alpha.school.id, classRow.rows[0].id, subjectRow.rows[0].id]
+    ), /duplicate key/i);
+    await assert.rejects(pool.query(
+      "INSERT INTO class_subjects (school_id, class_id, subject_id) VALUES ($1, $2, $3)",
+      [alpha.school.id, classRow.rows[0].id, 999999999]
+    ), /violates foreign key/i);
+    assert.equal((await call(B, "PATCH", "/api/dashboard/students", {
+      ...betaOwner,
+      body: { id: student.id, first_name: "CrossTenant" },
+    })).status, 404, "cross-tenant student patch is rejected");
+    assert.equal((await call(B, "POST", `/api/students/${student.id}/photo`, {
+      ...betaOwner,
+      body: { passport_photo_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB" },
+    })).status, 404, "cross-tenant photo upload is rejected");
+    assert.equal((await call(B, "GET", `/api/classes/${classRow.rows[0].id}/subjects`, betaOwner)).status, 404, "cross-tenant class subject lookup is rejected");
 
     const tokens = {};
     for (const role of ["owner", "admin", "bursar", "storekeeper", "teacher"]) {

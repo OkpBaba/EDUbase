@@ -157,7 +157,7 @@ async function loadSection(viewId, teacherPage) {
   if (viewId === "studentsView") {
     await Promise.all([loadClasses(), loadStudents()]);
   } else if (viewId === "classesView") {
-    await loadClasses();
+    await Promise.all([loadClasses(), loadClassSubjectManager()]);
   } else if (viewId === "inventoryView") {
     try {
       await loadInventoryItems();
@@ -181,6 +181,18 @@ function applyRole(actor) {
   currentRole = actor.role;
   document.body.dataset.role = actor.role;
   document.getElementById("actorBadge").textContent = `${actor.name} · ${actor.role}`;
+  const photo = document.getElementById("actorPhoto");
+  const initials = document.getElementById("actorInitials");
+  const parts = String(actor.name || "").trim().split(/\s+/);
+  if (actor.passportPhotoUrl) {
+    photo.src = actor.passportPhotoUrl;
+    photo.classList.remove("hidden");
+    initials.classList.add("hidden");
+  } else {
+    photo.classList.add("hidden");
+    initials.textContent = parts.slice(0, 2).map((part) => part[0] || "").join("").toUpperCase();
+    initials.classList.toggle("hidden", !initials.textContent);
+  }
   const isTeacher = actor.role === "teacher";
   document.getElementById("mainDashboardMenu").classList.toggle("hidden", isTeacher);
   document.getElementById("teacherDashboardMenu").classList.toggle("hidden", !isTeacher);
@@ -583,6 +595,68 @@ async function loadClasses() {
       const label = `${item.level} ${item.name}${item.section ? ` ${item.section}` : ""}`;
       select.add(new Option(label, String(item.id)));
     }
+
+    async function loadClassSubjectManager() {
+      const classSelect = document.getElementById("classSubjectsClass");
+      const subjectSelect = document.getElementById("classSubjectsList");
+      const copySelect = document.getElementById("copyClassSubjectsFrom");
+      const [classData, subjectData] = await Promise.all([
+        profileFetch("/api/dashboard/classes"),
+        profileFetch("/api/dashboard/subjects"),
+      ]);
+      const previousClass = classSelect.value;
+      classSelect.replaceChildren(new Option("Select class", ""));
+      copySelect.replaceChildren(new Option("Choose a class", ""));
+      for (const schoolClass of classData.classes || []) {
+        classSelect.add(new Option(classLabel(schoolClass), String(schoolClass.id)));
+        copySelect.add(new Option(classLabel(schoolClass), String(schoolClass.id)));
+      }
+      subjectSelect.replaceChildren();
+      for (const subject of subjectData.subjects || []) {
+        subjectSelect.add(new Option(`${subject.name} (${subject.code})`, String(subject.id)));
+      }
+      classSelect.value = previousClass;
+      if (classSelect.value) await loadAssignedClassSubjects();
+    }
+
+    async function loadAssignedClassSubjects() {
+      const classId = document.getElementById("classSubjectsClass").value;
+      const subjectSelect = document.getElementById("classSubjectsList");
+      if (!classId) {
+        subjectSelect.selectedIndex = -1;
+        return;
+      }
+      const data = await profileFetch(`/api/classes/${encodeURIComponent(classId)}/subjects`);
+      const assigned = new Set((data.subjects || []).map((item) => String(item.subject_id)));
+      for (const option of subjectSelect.options) option.selected = assigned.has(option.value);
+    }
+
+    document.getElementById("classSubjectsClass").addEventListener("change", () => {
+      loadAssignedClassSubjects().catch((err) => {
+        document.getElementById("classSubjectsMessage").textContent = `Could not load class subjects: ${err.message}`;
+      });
+    });
+
+    document.getElementById("classSubjectsForm").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const classId = Number(document.getElementById("classSubjectsClass").value);
+      const copyFromClassId = document.getElementById("copyClassSubjectsFrom").value;
+      const subjectIds = [...document.getElementById("classSubjectsList").selectedOptions].map((option) => Number(option.value));
+      const message = document.getElementById("classSubjectsMessage");
+      try {
+        await profileFetch(`/api/classes/${encodeURIComponent(classId)}/subjects`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            subject_ids: subjectIds,
+            ...(copyFromClassId ? { copy_from_class_id: Number(copyFromClassId) } : {}),
+          }),
+        });
+        message.textContent = "Class subjects saved.";
+      } catch (err) {
+        message.textContent = `Could not save class subjects: ${err.message}`;
+      }
+    });
     if ([...select.options].some((option) => option.value === selected)) select.value = selected;
     const classesBody = document.getElementById("classesBody");
     if (classesBody) {
@@ -644,6 +718,67 @@ async function loadStudents() {
   } catch (err) {
     message.textContent = `Could not load students: ${err.message}`;
   }
+
+  function openProfileEditor(type, profile) {
+    const dialog = document.getElementById("profileEditDialog");
+    const form = document.getElementById("profileEditForm");
+    const fields = [
+      ["first_name", "First name", "text"], ["last_name", "Last name", "text"],
+      ["sex", "Sex / gender", "text"], ["date_of_birth", "Date of birth", "date"],
+      ["religion", "Religion", "text"], ["house_address", "House / residential address", "text"],
+      ["medical_conditions", "Medical conditions / deficiencies", "textarea"],
+      ["blood_group", "Blood group", "text"], ["genotype", "Genotype", "text"],
+      ["emergency_contact_name", "Emergency contact name", "text"],
+      ["emergency_contact_phone", "Emergency contact phone", "tel"],
+      ["next_of_kin_name", "Next of kin name", "text"], ["next_of_kin_phone", "Next of kin phone", "tel"],
+    ];
+    if (type === "student") fields.unshift(["admission_number", "Admission number", "text"], ["guardian_name", "Guardian name", "text"], ["guardian_phone", "Guardian phone", "tel"], ["guardian_email", "Guardian email", "email"]);
+    if (type === "staff") fields.unshift(["staff_code", "Staff code", "text"], ["role", "Role", "text"], ["email", "Email", "email"], ["phone", "Phone", "tel"], ["status", "Status", "text"]);
+    form.innerHTML = fields.map(([name, label, kind]) => kind === "textarea"
+      ? `<label>${label}<textarea name="${name}" rows="2">${escapeHtml(profile[name] || "")}</textarea></label>`
+      : `<label>${label}<input name="${name}" type="${kind}" value="${escapeHtml(profile[name] || "")}" /></label>`
+    ).join("") + `<label>Passport photo<input name="passport_photo" type="file" accept="image/jpeg,image/png,image/webp" /></label>
+      ${type === "student" ? `<label>Class<select name="current_class_id" id="profileEditClass"></select></label>` : ""}
+      <div class="form-actions"><button type="submit">Save profile</button></div>`;
+    document.getElementById("profileEditTitle").textContent = `Edit ${type} profile`;
+    document.getElementById("profileEditMessage").textContent = "";
+    if (type === "student") {
+      const select = document.getElementById("profileEditClass");
+      select.add(new Option("No class selected", ""));
+      for (const schoolClass of academicData.classes || []) select.add(new Option(classLabel(schoolClass), String(schoolClass.id)));
+      select.value = profile.current_class_id || "";
+    }
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const body = Object.fromEntries(new FormData(form).entries());
+      body.id = profile.id;
+      if (type === "student") body.current_class_id = body.current_class_id || null;
+      delete body.passport_photo;
+      try {
+        const photo = await passportPhotoDataUrl(form);
+        if (photo) body.passport_photo_url = photo;
+        delete body.passport_photo_url;
+        await profileFetch(`/api/dashboard/${type === "student" ? "students" : "staff"}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (photo) {
+          await profileFetch(`/api/${type === "student" ? "students" : "staff"}/${encodeURIComponent(profile.id)}/photo`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ passport_photo_url: photo }),
+          });
+        }
+        document.getElementById("profileEditMessage").textContent = "Profile saved.";
+        if (type === "student") await loadStudents();
+        else await loadStaff();
+      } catch (err) {
+        document.getElementById("profileEditMessage").textContent = `Could not save profile: ${err.message}`;
+      }
+    };
+    dialog.showModal();
+  }
 }
 
 async function loadStudentDetails(id) {
@@ -668,6 +803,8 @@ async function loadStudentDetails(id) {
       </tr>`).join("");
     section.innerHTML = `
       <h2>${escapeHtml(student.first_name)} ${escapeHtml(student.last_name)} — Linked Records</h2>
+      ${student.passport_photo_url ? `<img class="profile-photo" src="${escapeHtml(student.passport_photo_url)}" alt="Student passport photo" />` : `<div class="avatar-fallback">${escapeHtml(`${student.first_name?.[0] || ""}${student.last_name?.[0] || ""}`)}</div>`}
+      <button type="button" class="secondary" id="editStudentProfile" data-id="${escapeHtml(student.id)}">Edit student profile</button>
       <h3>Ledger entries</h3>
       <div class="table-wrap"><table>
         <thead><tr><th>Payment ref</th><th>Class</th><th>Item</th><th>Qty</th><th>Amount</th></tr></thead>
@@ -678,6 +815,7 @@ async function loadStudentDetails(id) {
         <thead><tr><th>Item</th><th>Issued qty</th><th>Issued by</th><th>Issued at</th></tr></thead>
         <tbody>${issuanceRows || `<tr><td colspan="4" class="muted">No linked store issuances.</td></tr>`}</tbody>
       </table></div>`;
+    document.getElementById("editStudentProfile").addEventListener("click", () => openProfileEditor("student", student));
     section.classList.remove("hidden");
   } catch (err) {
     section.textContent = `Could not load student details: ${err.message}`;
@@ -716,11 +854,18 @@ async function loadStaff() {
           <td><span class="badge badge-${escapeHtml(person.status)}">${escapeHtml(person.status)}</span></td>
           <td><button type="button" class="secondary small" data-password="${escapeHtml(person.id)}">${person.has_login ? "Reset password" : "Set password"}</button>
             <span class="badge ${person.has_login ? "badge-has-login" : "badge-no-login"}">${person.has_login ? "Has a password" : "No password"}</span>
+            <button type="button" class="secondary small" data-edit-staff="${escapeHtml(person.id)}">Edit</button>
             ${person.role === "teacher" ? `<button type="button" class="secondary small" data-assign="${escapeHtml(person.id)}" data-name="${escapeHtml(`${person.first_name} ${person.last_name}`)}">Assignments</button>` : ""}</td>
         </tr>`).join("")
       : `<tr><td colspan="6" class="muted">No matching staff profiles.</td></tr>`;
     tbody.querySelectorAll("button[data-password]").forEach((button) => {
       button.addEventListener("click", () => setStaffPassword(button.dataset.password));
+    });
+    tbody.querySelectorAll("button[data-edit-staff]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const person = (data.staff || []).find((item) => String(item.id) === button.dataset.editStaff);
+        if (person) openProfileEditor("staff", person);
+      });
     });
     tbody.querySelectorAll("button[data-assign]").forEach((button) => {
       button.addEventListener("click", () => openAssignments(button.dataset.assign, button.dataset.name));
@@ -1696,6 +1841,23 @@ async function loadSchoolPortal() {
   }
 }
 
+async function passportPhotoDataUrl(form) {
+  const file = form.elements.passport_photo?.files?.[0];
+  if (!file) return null;
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) throw new Error("Passport photo must be JPG, PNG or WebP.");
+  if (file.size > 2 * 1024 * 1024) throw new Error("Passport photo must be no larger than 2 MB.");
+  return await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("Could not read the passport photo."));
+    reader.readAsDataURL(file);
+  });
+}
+
+document.getElementById("profileEditClose").addEventListener("click", () => {
+  document.getElementById("profileEditDialog").close();
+});
+
 document.getElementById("studentForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -1703,6 +1865,9 @@ document.getElementById("studentForm").addEventListener("submit", async (event) 
   const body = Object.fromEntries(new FormData(form).entries());
   body.current_class_id = body.current_class_id || null;
   try {
+    const photo = await passportPhotoDataUrl(form);
+    delete body.passport_photo;
+    if (photo) body.passport_photo_url = photo;
     await profileFetch("/api/dashboard/students", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1745,6 +1910,9 @@ document.getElementById("staffForm").addEventListener("submit", async (event) =>
     ? [...document.getElementById("teacherClassAssignments").selectedOptions].map((option) => Number(option.value))
     : [];
   try {
+    const photo = await passportPhotoDataUrl(form);
+    delete body.passport_photo;
+    if (photo) body.passport_photo_url = photo;
     await profileFetch("/api/dashboard/staff", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

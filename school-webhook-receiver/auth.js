@@ -47,6 +47,7 @@ const RULES = [
   ["GET", /^\/dashboard\/students\/\d+$/, ["bursar"]],
   ["POST", /^\/dashboard\/students$/, ["bursar"]],
   ["GET", /^\/dashboard\/(sessions|grading-scale|my-assignments|classes|students|subjects|assessments|scores)$/, ["teacher"]],
+  ["GET", /^\/dashboard\/class-subjects$/, ["teacher"]],
   ["GET", /^\/dashboard\/staff$/, ["teacher"]],
   ["GET", /^\/dashboard\/students\/\d+\/results$/, ["teacher"]],
   ["POST", /^\/dashboard\/scores$/, ["teacher"]],
@@ -117,7 +118,7 @@ function createAuth({ pool, requirePlatformAdminKey }) {
     if (!token) return res.status(401).json({ error: "Sign in to continue." });
     try {
       const { rows } = await pool.query(
-        `SELECT s.kind, s.school_id, st.id AS staff_id, st.role, st.first_name, st.last_name
+        `SELECT s.kind, s.school_id, st.id AS staff_id, st.role, st.first_name, st.last_name, st.passport_photo_url
          FROM staff_sessions s
          LEFT JOIN staff st ON st.id = s.staff_id AND st.school_id = s.school_id AND st.status = 'active'
          WHERE s.token_hash = $1 AND s.expires_at > NOW()`,
@@ -133,7 +134,7 @@ function createAuth({ pool, requirePlatformAdminKey }) {
       if (String(row.school_id) !== String(req.schoolId)) {
         return res.status(401).json({ error: "Your session has ended. Sign in again." });
       }
-      req.actor = { role: row.role, staffId: row.staff_id, name: `${row.first_name} ${row.last_name}` };
+      req.actor = { role: row.role, staffId: row.staff_id, name: `${row.first_name} ${row.last_name}`, passportPhotoUrl: row.passport_photo_url || "" };
       // originalUrl without the query string and the /api prefix.
       const path = req.originalUrl.split("?")[0].replace(/^\/api/i, "");
       if (!roleAllows(req.actor.role, req.method, path)) {
@@ -169,7 +170,7 @@ function createAuth({ pool, requirePlatformAdminKey }) {
     attempts.set(key, current);
     try {
       const { rows } = await pool.query(
-        `SELECT id, role, first_name, last_name, password_hash FROM staff
+        `SELECT id, role, first_name, last_name, password_hash, passport_photo_url FROM staff
          WHERE school_id = $1 AND lower(staff_code) = lower($2) AND status = 'active'
          ORDER BY (staff_code = $2) DESC, id LIMIT 1`,
         [req.schoolId, code]
@@ -179,7 +180,7 @@ function createAuth({ pool, requirePlatformAdminKey }) {
       }
       attempts.delete(key);
       const token = await createSession("staff", req.schoolId, rows[0].id);
-      return res.json({ token, area: "school", actor: { role: rows[0].role, staffId: rows[0].id, name: `${rows[0].first_name} ${rows[0].last_name}` } });
+      return res.json({ token, area: "school", actor: { role: rows[0].role, staffId: rows[0].id, name: `${rows[0].first_name} ${rows[0].last_name}`, passportPhotoUrl: rows[0].passport_photo_url || "" } });
     } catch (err) {
       console.error("Login failed", { code: err.code || "unknown" });
       return res.status(500).json({ error: "Unable to sign in" });

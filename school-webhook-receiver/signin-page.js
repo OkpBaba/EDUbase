@@ -19,6 +19,13 @@ const HOME_DEFAULTS = {
   text_color: "#f3f4f6",
   font_family: "system",
   footer_note: "",
+  motto: "",
+  address: "",
+  contact: "",
+  accent_color: "#d4af37",
+  principal_name: "",
+  principal_signature_url: "",
+  next_term_resumption_date: "",
 };
 
 const PORTAL_DEFAULTS = {
@@ -37,6 +44,12 @@ const TEXT_LIMITS = {
   tagline: 160,
   intro_text: 2000,
   footer_note: 200,
+  motto: 160,
+  address: 300,
+  contact: 160,
+  principal_name: 120,
+  principal_signature_url: 500,
+  next_term_resumption_date: 80,
 };
 const FONT_FAMILIES = new Set(["system", "arial", "georgia", "verdana"]);
 const HEX = /^#[0-9a-fA-F]{6}$/;
@@ -62,13 +75,13 @@ function cleanPage(input, defaults) {
     } else if (key === "font_family") {
       if (!FONT_FAMILIES.has(raw)) return { error: "Choose a supported font" };
       value[key] = raw;
-    } else if (key === "logo_url") {
+    } else if (key === "logo_url" || key === "principal_signature_url") {
       const logo = String(raw).trim();
       if (logo) {
         let url;
         try { url = new URL(logo); } catch { return { error: "The logo must be a full web address starting with https://" }; }
         if (url.protocol !== "https:" || logo.length > 500 || /\s/.test(logo)) {
-          return { error: "The logo must be a full web address starting with https://" };
+          return { error: `${key === "logo_url" ? "The logo" : "The principal signature"} must be a full web address starting with https://` };
         }
       }
       value[key] = logo;

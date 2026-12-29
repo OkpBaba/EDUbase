@@ -18,6 +18,8 @@
       </div>
     </div>
     <div class="actions">
+      <img id="actorPhoto" class="actor-photo hidden" alt="Signed-in staff passport photo" />
+      <span id="actorInitials" class="avatar-fallback hidden" aria-hidden="true"></span>
       <input id="searchInput" class="hidden" type="search" placeholder="Search reference or payer..." />
       <span id="actorBadge" class="badge"></span>
       <button id="myLoginBtn" class="secondary" type="button">My password</button>
@@ -217,6 +219,20 @@
           <label>Guardian name<input name="guardian_name" /></label>
           <label>Guardian phone<input name="guardian_phone" type="tel" /></label>
           <label>Guardian email<input name="guardian_email" type="email" /></label>
+          <label>Sex / gender
+            <select name="sex"><option value="">Select</option><option>Female</option><option>Male</option><option>Other</option></select>
+          </label>
+          <label>Date of birth<input name="date_of_birth" type="date" /></label>
+          <label>Religion<input name="religion" /></label>
+          <label>House / residential address<input name="house_address" /></label>
+          <label>Medical conditions / deficiencies<textarea name="medical_conditions" rows="2"></textarea></label>
+          <label>Blood group<input name="blood_group" /></label>
+          <label>Genotype<input name="genotype" /></label>
+          <label>Emergency contact name<input name="emergency_contact_name" /></label>
+          <label>Emergency contact phone<input name="emergency_contact_phone" type="tel" /></label>
+          <label>Next of kin name<input name="next_of_kin_name" /></label>
+          <label>Next of kin phone<input name="next_of_kin_phone" type="tel" /></label>
+          <label>Passport photo<input name="passport_photo" type="file" accept="image/jpeg,image/png,image/webp" /></label>
           <div class="form-actions"><button type="submit">Add Student</button></div>
         </form>
         <p id="studentMessage" class="profile-message" aria-live="polite"></p>
@@ -242,6 +258,21 @@
           <thead><tr><th>Level</th><th>Class</th><th>Section</th></tr></thead>
           <tbody id="classesBody"><tr><td colspan="3" class="muted">Load classes to view the list.</td></tr></tbody>
         </table></div>
+      </section>
+      <section class="panel" data-page="list" data-roles="owner admin">
+        <h2>Subjects assigned to a class</h2>
+        <p class="muted">Every active student in a class inherits these subjects. Use the copy option to reuse another class's subject list.</p>
+        <form id="classSubjectsForm" class="profile-form">
+          <label>Class<select id="classSubjectsClass" required></select></label>
+          <label>Subjects
+            <select id="classSubjectsList" multiple size="8"></select>
+          </label>
+          <label>Copy from class (optional)
+            <select id="copyClassSubjectsFrom"><option value="">Choose a class</option></select>
+          </label>
+          <div class="form-actions"><button type="submit">Save class subjects</button></div>
+        </form>
+        <p id="classSubjectsMessage" class="profile-message" aria-live="polite"></p>
       </section>
     </section>
 
@@ -285,6 +316,20 @@
           </label>
           <label>Email<input name="email" type="email" /></label>
           <label>Phone<input name="phone" type="tel" /></label>
+          <label>Sex / gender
+            <select name="sex"><option value="">Select</option><option>Female</option><option>Male</option><option>Other</option></select>
+          </label>
+          <label>Date of birth<input name="date_of_birth" type="date" /></label>
+          <label>Religion<input name="religion" /></label>
+          <label>House / residential address<input name="house_address" /></label>
+          <label>Medical conditions / deficiencies<textarea name="medical_conditions" rows="2"></textarea></label>
+          <label>Blood group<input name="blood_group" /></label>
+          <label>Genotype<input name="genotype" /></label>
+          <label>Emergency contact name<input name="emergency_contact_name" /></label>
+          <label>Emergency contact phone<input name="emergency_contact_phone" type="tel" /></label>
+          <label>Next of kin name<input name="next_of_kin_name" /></label>
+          <label>Next of kin phone<input name="next_of_kin_phone" type="tel" /></label>
+          <label>Passport photo<input name="passport_photo" type="file" accept="image/jpeg,image/png,image/webp" /></label>
           <label id="teacherClassAssignmentField" class="hidden">Assign classes to this teacher
             <select id="teacherClassAssignments" name="class_ids" multiple size="5"></select>
           </label>
@@ -459,6 +504,7 @@
           <label>Term<select id="resultsSession" required></select></label>
           <div class="form-actions"><button type="submit">View term report</button></div>
         </form>
+        <div class="form-actions"><button id="printTermReport" type="button" class="secondary">Print / Save PDF</button></div>
         <p id="resultsSummary" class="results-summary" aria-live="polite"></p>
         <div class="table-wrap"><table>
           <thead><tr><th>Subject</th><th>CA1</th><th>CA2</th><th>Exam</th><th>Total</th><th>Grade</th><th>Comment</th></tr></thead>
@@ -606,6 +652,13 @@
           <label>Page title (optional)<input name="title" maxlength="80" placeholder="Defaults to the school name" /></label>
           <label>Tagline<input name="tagline" maxlength="160" /></label>
           <label>Welcome message<textarea name="intro_text" maxlength="2000" placeholder="Tell families what they need to know about your school"></textarea></label>
+          <label>School motto<input name="motto" maxlength="160" /></label>
+          <label>School address<input name="address" maxlength="300" /></label>
+          <label>School contact<input name="contact" maxlength="160" /></label>
+          <label>Brand accent colour<input name="accent_color" type="color" value="#d4af37" /></label>
+          <label>Principal name<input name="principal_name" maxlength="120" /></label>
+          <label>Principal signature address (optional, https://)<input name="principal_signature_url" maxlength="500" /></label>
+          <label>Next term resumption date<input name="next_term_resumption_date" maxlength="80" /></label>
           <label>Logo address (optional, https://)<input name="logo_url" maxlength="500" placeholder="https://your-school.org/logo.png" /></label>
           <label>Main colour<input name="primary_color" type="color" value="#d4af37" /></label>
           <label>Background colour<input name="background_color" type="color" value="#0c0d10" /></label>
@@ -783,6 +836,12 @@
   <footer id="portalFooter" class="portal-footer hidden"></footer>
 
   <!-- Receipt Details Modal -->
+  <dialog id="profileEditDialog" class="modal no-print">
+    <h2 id="profileEditTitle">Edit profile</h2>
+    <form id="profileEditForm" class="profile-form"></form>
+    <p id="profileEditMessage" class="profile-message"></p>
+    <div class="form-actions"><button type="button" id="profileEditClose" class="secondary">Close</button></div>
+  </dialog>
   <div id="receiptModal" class="modal hidden no-print">
     <div class="modal-card modal-wide">
       <div class="modal-head">
