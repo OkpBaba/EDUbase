@@ -1,21 +1,12 @@
-// Platform routes (ADMIN_API_KEY): add schools, set webhook secrets, issue new school keys.
-const crypto = require("crypto");
-const { hashPassword } = require("./auth");
+// Developer routes (ADMIN_API_KEY): add schools, set webhook secrets, and set any staff password or login code.
+const { hashPassword, LOGIN_CODE } = require("./auth");
 
 const SLUG = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const COLUMNS = `id, slug, name, status, created_at,
-  (admin_api_key_hash IS NOT NULL AND admin_api_key_hash <> '') AS has_admin_key,
   (webhook_secret IS NOT NULL AND webhook_secret <> '') AS has_webhook_secret`;
-
-function newKey() {
-  const key = crypto.randomBytes(32).toString("hex");
-  return { key, hash: `sha256:${crypto.createHash("sha256").update(key).digest("hex")}` };
-}
 
 const ROLES = ["owner", "admin", "bursar", "storekeeper", "teacher"];
 const PREFIX = { owner: "OWN", admin: "ADM", bursar: "BUR", storekeeper: "STR", teacher: "TCH" };
-// No 0/O/1/l/I, so a password read out or copied by hand is not misread.
-const PASSWORD_CHARS = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 // Passwords are chosen by the developer or owner. They are checked here, then stored scrambled.
 const validPassword = (value) => typeof value === "string" && value.length >= 8 && value.length <= 200;
@@ -84,10 +75,9 @@ function registerSchoolRoutes(app, { pool, requirePlatformAdminKey }) {
     const db = await pool.connect();
     try {
       await db.query("BEGIN");
-      const { key, hash } = newKey();
       const { rows } = await db.query(
-        `INSERT INTO schools (slug, name, admin_api_key_hash, webhook_secret) VALUES ($1, $2, $3, $4) RETURNING ${COLUMNS}`,
-        [slug, name, hash, secret || null]
+        `INSERT INTO schools (slug, name, webhook_secret) VALUES ($1, $2, $3) RETURNING ${COLUMNS}`,
+        [slug, name, secret || null]
       );
       // The school's first owner gets a login straight away, so someone can sign in and add the rest.
       const ownerLogin = owner
@@ -97,7 +87,7 @@ function registerSchoolRoutes(app, { pool, requirePlatformAdminKey }) {
           })
         : null;
       await db.query("COMMIT");
-      res.status(201).json({ school: rows[0], admin_key: key, owner_login: ownerLogin });
+      res.status(201).json({ school: rows[0], owner_login: ownerLogin });
     } catch (err) {
       await db.query("ROLLBACK").catch(() => {});
       fail(res, err);
@@ -137,6 +127,31 @@ function registerSchoolRoutes(app, { pool, requirePlatformAdminKey }) {
     } catch (err) { fail(res, err, "That staff code is already used in this school"); }
   });
 
+  // The developer sets any staff login code, including owners' and admins'. Sessions for that person end.
+  app.post("/platform/schools/:id/staff/:staffId/login", requirePlatformAdminKey, async (req, res) => {
+    if (!isId(req.params.id) || !isId(req.params.staffId)) return res.status(400).json({ error: "Invalid id" });
+    const code = clean(req.body?.staff_code, 30);
+    if (!LOGIN_CODE.test(code)) {
+      return res.status(400).json({ error: "Login code: 3 to 30 letters, numbers or hyphens, starting with a letter or number" });
+    }
+    const db = await pool.connect();
+    try {
+      await db.query("BEGIN");
+      const { rowCount } = await db.query(
+        "UPDATE staff SET staff_code = $1, updated_at = NOW() WHERE id = $2 AND school_id = $3 AND status = 'active'",
+        [code, req.params.staffId, req.params.id]);
+      if (!rowCount) { await db.query("ROLLBACK"); return res.status(404).json({ error: "Active staff member not found" }); }
+      await db.query("DELETE FROM staff_sessions WHERE staff_id = $1 AND school_id = $2", [req.params.staffId, req.params.id]);
+      await db.query("COMMIT");
+      res.json({ status: "login_set", staff_code: code });
+    } catch (err) {
+      await db.query("ROLLBACK").catch(() => {});
+      fail(res, err, "That login code is already used in this school");
+    } finally {
+      db.release();
+    }
+  });
+
   // The developer chooses the password. It is checked here and stored scrambled.
   app.post("/platform/schools/:id/staff/:staffId/password", requirePlatformAdminKey, async (req, res) => {
     if (!isId(req.params.id) || !isId(req.params.staffId)) return res.status(400).json({ error: "Invalid id" });
@@ -159,21 +174,6 @@ function registerSchoolRoutes(app, { pool, requirePlatformAdminKey }) {
     } finally {
       db.release();
     }
-  });
-
-  app.post("/platform/schools/:id/admin-key", requirePlatformAdminKey, async (req, res) => {
-    if (!/^[1-9]\d*$/.test(req.params.id)) return res.status(400).json({ error: "Invalid school id" });
-    try {
-      const { key, hash } = newKey();
-      const { rows } = await pool.query(
-        `UPDATE schools SET admin_api_key_hash = $1, updated_at = NOW() WHERE id = $2 RETURNING ${COLUMNS}`,
-        [hash, req.params.id]
-      );
-      if (!rows.length) return res.status(404).json({ error: "School not found" });
-      // Anyone signed in with the old key is signed out.
-      await pool.query("DELETE FROM staff_sessions WHERE kind = 'school_key' AND school_id = $1", [req.params.id]);
-      res.json({ school: rows[0], admin_key: key });
-    } catch (err) { fail(res, err); }
   });
 
   app.post("/platform/schools/:id/webhook-secret", requirePlatformAdminKey, async (req, res) => {

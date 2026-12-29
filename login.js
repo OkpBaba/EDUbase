@@ -5,6 +5,11 @@ const isDeveloperPage = !schoolSlug;
 const schoolHeaders = (slug) => (slug ? { "x-school-slug": slug } : {});
 const message = (text) => { $("loginMessage").textContent = text || ""; };
 
+// School owners and admins sign in with their staff code and password; only the developer page uses a key.
+if (!isDeveloperPage) {
+  $("tabKey").classList.add("hidden");
+}
+
 if (isDeveloperPage) {
   $("loginTabs").classList.add("hidden");
   $("tabStaff").classList.add("hidden");
@@ -63,7 +68,7 @@ async function submit(event, url, body, failure) {
 $("staffForm").addEventListener("submit", (event) =>
   submit(event, "/api/auth/login", { staff_code: $("staffCode").value.trim(), password: $("staffPassword").value }, "Wrong staff code or password."));
 $("keyForm").addEventListener("submit", (event) =>
-  submit(event, isDeveloperPage ? "/api/auth/platform-key-login" : "/api/auth/key-login", { key: $("adminKey").value }, "That key was not recognised."));
+  submit(event, "/api/auth/platform-key-login", { key: $("adminKey").value }, "That key was not recognised."));
 
 // Each school page loads only public display settings; the developer page never loads a school's branding.
 async function applySchoolPage() {

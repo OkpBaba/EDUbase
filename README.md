@@ -20,16 +20,15 @@ Set `ADMIN_API_KEY`, `DATABASE_URL` and `NODE_ENV=production`.
 
 ## Schools and sign-in
 The root sign-in page (`/`) is for the developer only. Use the **Developer key** there to open `/platform`, add schools,
-issue school admin keys and set webhook secrets.
+set any staff password or login code, and set webhook secrets.
 
-Each school has its own sign-in link (`/school/<slug>`). Owners and staff use their school admin key or staff code and
-password there; signing in opens that school's `/dashboard`. The public school homepage is `/school/<slug>/home` and
+Each school has its own sign-in link (`/school/<slug>`). Owners and staff sign in there with their staff code and
+password; signing in opens that school's `/dashboard`. The public school homepage is `/school/<slug>/home` and
 links back to that school's sign-in page.
 ### Creating schools and staff logins (developer only)
 Only the developer key can add a school. On `/platform`:
 1. **Add a school** with the owner's name and a password you choose (at least 8 characters, typed twice).
-   The school's admin key is shown once. Write it down or give it to the owner.
-2. Press **Open** on a school's row. That page has the school's address, admin key and webhook secret, the
+2. Press **Open** on a school's row. That page has the school's address and webhook secret, the
    **Add staff** form (you choose each person's password), and a **Set a password** form for changing one.
    Replacing a password signs that person out.
 School owners and admins can also add staff and reset passwords from their own **Staff** tab.
@@ -54,7 +53,7 @@ student results and comments, and record psychomotor and other evaluations. Scor
 comment using the WAEC scale by default; owners and admins can configure custom grade bands and comments, and teachers can
 review or override the grade and comment. Only owners and admins can view, export, or print school-wide reports.
 
-Sessions last 12 hours and end on sign out. A new school admin key signs out anyone using the old one.
+Sessions last 12 hours and end on sign out. Changing a password or login code signs that person out.
 
 | Role | Can use |
 |---|---|

@@ -24,9 +24,9 @@ function goToSignIn() {
 
 // The server enforces permissions; this only hides what a role cannot use.
 const ROLE_TABS = {
-  bursar: ["paymentsView", "studentsView", "ledgerView"],
-  storekeeper: ["paymentsView", "ledgerView"],
-  teacher: ["academicsView"],
+  bursar: ["paymentsView", "studentsView", "ledgerView", "accountView"],
+  storekeeper: ["paymentsView", "ledgerView", "accountView"],
+  teacher: ["academicsView", "accountView"],
 };
 
 // Each section opens on its own address. The browser's back and forward buttons and the action bar both work with them.
@@ -56,7 +56,7 @@ function renderRoute(pathname) {
   const view = document.getElementById(info.view);
   const allowed = ROLE_TABS[currentRole];
   const roles = view.dataset.roles ? view.dataset.roles.split(" ") : null;
-  const teacherAllowed = !isTeacher || section === "academics";
+  const teacherAllowed = !isTeacher || section === "academics" || section === "account";
   if ((allowed && !allowed.includes(info.view)) || (roles && !roles.includes(currentRole)) || !teacherAllowed) {
     history.replaceState({}, "", "/dashboard");
     return showMenuHome();
@@ -168,6 +168,7 @@ document.querySelectorAll(".teacher-menu-tab").forEach((button) => {
   });
 });
 
+document.getElementById("myLoginBtn").addEventListener("click", () => navigateTo("/dashboard/account"));
 document.getElementById("signOutBtn").addEventListener("click", async () => {
   if (session) await fetch("/api/auth/logout", { method: "POST", headers: { "x-session-token": session.token } }).catch(() => {});
   goToSignIn();

@@ -79,7 +79,6 @@ async function loadSchool() {
   homeLink.rel = "noopener";
   homeLink.textContent = schoolHomeUrl(school);
   $("schoolHomeAddress").replaceChildren(homeLink);
-  $("schoolAdminKey").textContent = school.has_admin_key ? "Set" : "Not set";
   $("schoolWebhook").textContent = school.has_webhook_secret ? "Set" : "Not set";
 }
 
@@ -89,6 +88,8 @@ async function loadStaff() {
   body.replaceChildren();
   const select = $("passwordStaff");
   select.replaceChildren(new Option("Select a person", ""));
+  const loginSelect = $("loginStaff");
+  loginSelect.replaceChildren(new Option("Select a person", ""));
   if (!staff.length) body.insertRow().insertCell().textContent = "No staff yet.";
   for (const person of staff) {
     const name = `${person.first_name} ${person.last_name}`;
@@ -97,7 +98,10 @@ async function loadStaff() {
     cell(row, person.role);
     cell(row, person.staff_code);
     cell(row, person.has_login ? "Has a password" : "No password yet");
-    if (person.status === "active") select.add(new Option(`${name} (${person.staff_code})`, String(person.id)));
+    if (person.status === "active") {
+      select.add(new Option(`${name} (${person.staff_code})`, String(person.id)));
+      loginSelect.add(new Option(`${name} (${person.staff_code})`, String(person.id)));
+    }
   }
 }
 
@@ -131,17 +135,18 @@ $("passwordForm").addEventListener("submit", (event) => {
   }, "passwordMessage");
 });
 
-$("newAdminKey").addEventListener("click", () => attempt(async () => {
-  if (!window.confirm(`Create a new admin key for ${school.name}? The old one stops working.`)) return;
-  const made = await call(`/platform/schools/${encodeURIComponent(schoolId)}/admin-key`, {});
-  $("adminKeyLine").textContent = `Admin key: ${made.admin_key}`;
-  $("adminKeyBox").classList.remove("hidden");
-  await loadSchool();
-}));
-
-$("clearAdminKey").addEventListener("click", () => {
-  $("adminKeyLine").textContent = "";
-  $("adminKeyBox").classList.add("hidden");
+$("loginCodeForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  attempt(async () => {
+    const staffId = form.elements.staff_id.value;
+    if (!staffId) throw new Error("Choose the person first.");
+    const code = form.elements.staff_code.value.trim();
+    const result = await call(`/platform/schools/${encodeURIComponent(schoolId)}/staff/${encodeURIComponent(staffId)}/login`, { staff_code: code });
+    form.reset();
+    $("loginCodeMessage").textContent = `Login code saved as ${result.staff_code}. Their old sessions stop working.`;
+    await loadStaff();
+  }, "loginCodeMessage");
 });
 
 $("setWebhook").addEventListener("click", () => attempt(async () => {

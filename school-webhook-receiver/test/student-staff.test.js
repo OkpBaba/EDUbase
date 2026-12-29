@@ -18,7 +18,17 @@ const staff = [];
 const ledgerEntries = [{ id: 21, student_id: 1, payment_reference: "PAY-1", student_class: "Primary 1", item_name: "Tuition", quantity: 1, amount: "100.00" }];
 const storeIssuances = [{ id: 31, student_id: 1, item_name: "Uniform", issued_quantity: 1, issued_by: "Test staff" }];
 
+// A signed-in owner of the local default school, so the routes can be tested through the normal session check.
+const TEST_SESSION = "student-staff-test-owner-session";
+const sessionHash = (token) => require("node:crypto").createHash("sha256").update(token).digest("hex");
+function sessionRow(values) {
+  return values[0] === sessionHash(TEST_SESSION)
+    ? { rows: [{ kind: "staff", school_id: "1", staff_id: 1, role: "owner", first_name: "Test", last_name: "Owner" }] }
+    : { rows: [] };
+}
+
 function fakeQuery(sql, values = []) {
+  if (sql.replace(/\s+/g, " ").includes("FROM staff_sessions s")) return Promise.resolve(sessionRow(values));
   const query = sql.replace(/\s+/g, " ").trim();
   if (["BEGIN", "COMMIT", "ROLLBACK"].includes(query)) return Promise.resolve({ rows: [] });
   if (query.startsWith("SELECT id, name, level, section, created_at FROM classes")) {
@@ -138,7 +148,7 @@ test("admin profile routes create and validate classes, students, and staff", as
   const baseUrl = `http://127.0.0.1:${server.address().port}/api/dashboard`;
   const request = async (route, { method = "GET", body, authenticated = true } = {}) => {
     const headers = {};
-    if (authenticated) headers["x-admin-key"] = "profile-test-admin-key";
+    if (authenticated) headers["x-session-token"] = TEST_SESSION;
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const response = await fetch(`${baseUrl}${route}`, {
       method,

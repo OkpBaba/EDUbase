@@ -1,4 +1,4 @@
-// Staff logins and role permissions. The school admin key keeps owner-level access.
+// Staff logins and role permissions. Every school user signs in with a staff code and their own password.
 const crypto = require("crypto");
 
 const SESSION_HOURS = 12;
@@ -6,6 +6,11 @@ const MAX_ATTEMPTS = 5;
 const LOCK_MS = 15 * 60 * 1000;
 
 const sha256 = (value) => crypto.createHash("sha256").update(value, "utf8").digest("hex");
+
+// Login codes: 3 to 30 letters, numbers or hyphens, starting with a letter or number.
+const LOGIN_CODE = /^[A-Za-z0-9][A-Za-z0-9-]{2,29}$/;
+// Passwords are typed by their owner: at least 8 characters, at most 200.
+const validNewPassword = (value) => typeof value === "string" && value.length >= 8 && value.length <= 200;
 
 function scrypt(password, salt) {
   return new Promise((resolve, reject) =>
@@ -50,6 +55,7 @@ const RULES = [
   ["POST", /^\/dashboard\/skills$/, ["teacher"]],
   ["GET", /^\/dashboard\/(score-ratio|result-comments|subject-results|attendance|term-report)$/, ["teacher"]],
   ["POST", /^\/dashboard\/(subject-results|attendance)$/, ["teacher"]],
+  ["POST", /^\/dashboard\/account\/(password|login)$/, ALL],
 ];
 
 function roleAllows(role, method, path) {
@@ -67,7 +73,7 @@ function pruneAttempts(map) {
   for (const [key, record] of map) if (record.until <= now) map.delete(key);
 }
 
-function createAuth({ pool, requireAdminKey, requirePlatformAdminKey }) {
+function createAuth({ pool, requirePlatformAdminKey }) {
   const attempts = new Map();
   const keyAttempts = new Map();
 
@@ -82,7 +88,7 @@ function createAuth({ pool, requireAdminKey, requirePlatformAdminKey }) {
     return token;
   }
 
-  // Counts an admin-key attempt for this address. Returns false once the limit is reached.
+  // Counts a developer-key attempt for this address. Returns false once the limit is reached.
   function allowKeyAttempt(req) {
     const key = req.ip || "unknown";
     const record = keyAttempts.get(key);
@@ -105,25 +111,9 @@ function createAuth({ pool, requireAdminKey, requirePlatformAdminKey }) {
     }
   }
 
-  async function schoolKeyLogin(req, res) {
-    try {
-      keyAttempts.delete(req.ip || "unknown");
-      const token = await createSession("school_key", req.schoolId, null);
-      return res.json({ token, area: "school", actor: { role: "owner", staffId: null, name: "Admin key" } });
-    } catch (err) {
-      console.error("Key sign-in failed", { code: err.code || "unknown" });
-      return res.status(500).json({ error: "Unable to sign in" });
-    }
-  }
-
   async function requireAuth(req, res, next) {
     const token = req.header("x-session-token");
-    if (!token) {
-      return requireAdminKey(req, res, () => {
-        req.actor = { role: "owner", staffId: null, name: "Admin key" };
-        next();
-      });
-    }
+    if (!token) return res.status(401).json({ error: "Sign in to continue." });
     try {
       const { rows } = await pool.query(
         `SELECT s.kind, s.school_id, st.id AS staff_id, st.role, st.first_name, st.last_name
@@ -142,9 +132,7 @@ function createAuth({ pool, requireAdminKey, requirePlatformAdminKey }) {
       if (String(row.school_id) !== String(req.schoolId)) {
         return res.status(401).json({ error: "Your session has ended. Sign in again." });
       }
-      req.actor = row.kind === "school_key"
-        ? { role: "owner", staffId: null, name: "Admin key" }
-        : { role: row.role, staffId: row.staff_id, name: `${row.first_name} ${row.last_name}` };
+      req.actor = { role: row.role, staffId: row.staff_id, name: `${row.first_name} ${row.last_name}` };
       // originalUrl without the query string and the /api prefix.
       const path = req.originalUrl.split("?")[0].replace(/^\/api/i, "");
       if (!roleAllows(req.actor.role, req.method, path)) {
@@ -208,6 +196,10 @@ function createAuth({ pool, requireAdminKey, requirePlatformAdminKey }) {
     }
   }
 
+  // Owners and admins can change the login of bursar, storekeeper and teacher accounts only.
+  // The developer changes owner and admin logins from the developer area.
+  const DEVELOPER_ONLY_ROLES = ["owner", "admin"];
+
   async function setPassword(req, res) {
     const password = req.body?.password;
     if (typeof password !== "string" || password.length < 8 || password.length > 200) {
@@ -217,8 +209,8 @@ function createAuth({ pool, requireAdminKey, requirePlatformAdminKey }) {
     try {
       const { rows } = await pool.query("SELECT role FROM staff WHERE id = $1 AND school_id = $2", [req.params.id, req.schoolId]);
       if (!rows.length) return res.status(404).json({ error: "Staff profile not found" });
-      if (rows[0].role === "owner" && req.actor.role !== "owner") {
-        return res.status(403).json({ error: "Only an owner can change an owner's password", code: "role_forbidden" });
+      if (DEVELOPER_ONLY_ROLES.includes(rows[0].role)) {
+        return res.status(403).json({ error: "Only the developer can change an owner's or admin's password", code: "role_forbidden" });
       }
       await pool.query("UPDATE staff SET password_hash = $1, updated_at = NOW() WHERE id = $2 AND school_id = $3",
         [await hashPassword(password), req.params.id, req.schoolId]);
@@ -227,6 +219,56 @@ function createAuth({ pool, requireAdminKey, requirePlatformAdminKey }) {
     } catch (err) {
       console.error("Set password failed", { code: err.code || "unknown" });
       return res.status(500).json({ error: "Unable to set password" });
+    }
+  }
+
+  // Each signed-in person changes their own password, and login code (staff code).
+  async function changeOwnPassword(req, res) {
+    const staffId = req.actor?.staffId;
+    if (!staffId) return res.status(403).json({ error: "Only a staff member with their own login can change it here" });
+    const { current_password: current, new_password: next } = req.body || {};
+    if (typeof current !== "string" || !current) return res.status(400).json({ error: "Enter your current password" });
+    if (!validNewPassword(next)) return res.status(400).json({ error: "The new password must be at least 8 characters" });
+    try {
+      const { rows } = await pool.query("SELECT password_hash FROM staff WHERE id = $1 AND school_id = $2", [staffId, req.schoolId]);
+      if (!(await checkPassword(current, rows[0]?.password_hash))) {
+        return res.status(401).json({ error: "Your current password is not right" });
+      }
+      await pool.query("UPDATE staff SET password_hash = $1, updated_at = NOW() WHERE id = $2 AND school_id = $3",
+        [await hashPassword(next), staffId, req.schoolId]);
+      // Other devices are signed out; this one stays signed in.
+      await pool.query("DELETE FROM staff_sessions WHERE staff_id = $1 AND school_id = $2 AND token_hash <> $3",
+        [staffId, req.schoolId, sha256(req.header("x-session-token") || "")]);
+      return res.json({ status: "password_changed" });
+    } catch (err) {
+      console.error("Change password failed", { code: err.code || "unknown" });
+      return res.status(500).json({ error: "Unable to change your password" });
+    }
+  }
+
+  async function changeOwnLogin(req, res) {
+    const staffId = req.actor?.staffId;
+    if (!staffId) return res.status(403).json({ error: "Only a staff member with their own login can change it here" });
+    const { current_password: current, staff_code: rawCode } = req.body || {};
+    const code = String(rawCode || "").trim();
+    if (!LOGIN_CODE.test(code)) {
+      return res.status(400).json({ error: "Login code: 3 to 30 letters, numbers or hyphens, starting with a letter or number" });
+    }
+    if (typeof current !== "string" || !current) return res.status(400).json({ error: "Enter your current password" });
+    try {
+      const { rows } = await pool.query("SELECT password_hash FROM staff WHERE id = $1 AND school_id = $2", [staffId, req.schoolId]);
+      if (!(await checkPassword(current, rows[0]?.password_hash))) {
+        return res.status(401).json({ error: "Your current password is not right" });
+      }
+      const taken = await pool.query(
+        "SELECT 1 FROM staff WHERE school_id = $1 AND lower(staff_code) = lower($2) AND id <> $3", [req.schoolId, code, staffId]);
+      if (taken.rows.length) return res.status(409).json({ error: "That login code is already used in this school" });
+      await pool.query("UPDATE staff SET staff_code = $1, updated_at = NOW() WHERE id = $2 AND school_id = $3",
+        [code, staffId, req.schoolId]);
+      return res.json({ status: "login_changed", staff_code: code });
+    } catch (err) {
+      console.error("Change login failed", { code: err.code || "unknown" });
+      return res.status(500).json({ error: "Unable to change your login code" });
     }
   }
 
@@ -248,7 +290,7 @@ function createAuth({ pool, requireAdminKey, requirePlatformAdminKey }) {
     }
   }
 
-  return { requireAuth, requirePlatform, login, logout, setPassword, allowKeyAttempt, platformLogin, schoolKeyLogin };
+  return { requireAuth, requirePlatform, login, logout, setPassword, changeOwnPassword, changeOwnLogin, allowKeyAttempt, platformLogin };
 }
 
-module.exports = { createAuth, roleAllows, hashPassword, checkPassword };
+module.exports = { createAuth, roleAllows, hashPassword, checkPassword, LOGIN_CODE, validNewPassword, sha256 };

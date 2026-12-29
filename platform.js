@@ -63,7 +63,6 @@ async function load() {
     sign.rel = "noopener";
     sign.textContent = signInUrl(school);
     address.replaceChildren(sign);
-    cell(row, school.has_admin_key ? "Set" : "Not set");
     cell(row, school.has_webhook_secret ? "Set" : "Not set");
     const actions = row.insertCell();
     const open = document.createElement("a");
@@ -73,17 +72,6 @@ async function load() {
     actions.append(open);
   }
 }
-
-function showAdminKey(schoolName, key) {
-  $("adminKeyPanel").classList.remove("hidden");
-  $("adminKeyLine").textContent = `Admin key for ${schoolName}: ${key}`;
-  $("adminKeyPanel").scrollIntoView({ behavior: "smooth", block: "start" });
-}
-
-$("clearAdminKey").addEventListener("click", () => {
-  $("adminKeyLine").textContent = "";
-  $("adminKeyPanel").classList.add("hidden");
-});
 
 $("signOutBtn").addEventListener("click", async () => {
   if (session) await fetch("/api/auth/logout", { method: "POST", headers: { "x-session-token": session.token } }).catch(() => {});
@@ -105,7 +93,6 @@ $("schoolForm").addEventListener("submit", (event) => {
     });
     form.reset();
     $("platformMessage").textContent = `School added. Send this sign-in link to the owner and staff: ${signInUrl(made.school)}`;
-    showAdminKey(made.school.name, made.admin_key);
     await load();
   });
 });

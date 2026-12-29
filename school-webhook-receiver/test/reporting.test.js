@@ -13,7 +13,17 @@ process.env.ADMIN_API_KEY = "reporting-test-admin-key";
 const app = require("../server");
 const calls = [];
 
+// A signed-in owner of the local default school, so the routes can be tested through the normal session check.
+const TEST_SESSION = "reporting-test-owner-session";
+const sessionHash = (token) => require("node:crypto").createHash("sha256").update(token).digest("hex");
+function sessionRow(values) {
+  return values[0] === sessionHash(TEST_SESSION)
+    ? { rows: [{ kind: "staff", school_id: "1", staff_id: 1, role: "owner", first_name: "Test", last_name: "Owner" }] }
+    : { rows: [] };
+}
+
 function fakeQuery(sql, values = []) {
+  if (sql.replace(/\s+/g, " ").includes("FROM staff_sessions s")) return Promise.resolve(sessionRow(values));
   const query = sql.replace(/\s+/g, " ").trim();
   calls.push({ query, values: [...values] });
 
@@ -121,9 +131,9 @@ test("admin reporting routes aggregate filtered data and expose reconciliation f
     const instance = app.listen(0, "127.0.0.1", () => resolve(instance));
   });
   const baseUrl = `http://127.0.0.1:${server.address().port}/api/dashboard`;
-  const request = async (route, adminKey = "reporting-test-admin-key") => {
+  const request = async (route, session = TEST_SESSION) => {
     const headers = {};
-    if (adminKey) headers["x-admin-key"] = adminKey;
+    if (session) headers["x-session-token"] = session;
     const response = await fetch(`${baseUrl}${route}`, { headers });
     return { response, text: await response.text() };
   };
@@ -134,7 +144,7 @@ test("admin reporting routes aggregate filtered data and expose reconciliation f
     const missingReconciliationKey = await request("/reconciliation", false);
     assert.equal(missingReconciliationKey.response.status, 401);
     const invalidKey = await request("/overview", "invalid-reporting-key");
-    assert.equal(invalidKey.response.status, 403);
+    assert.equal(invalidKey.response.status, 401);
 
     const invalidDate = await request("/overview?from=2026-02-30");
     assert.equal(invalidDate.response.status, 400);

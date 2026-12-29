@@ -42,7 +42,12 @@ test("class-and-subject results flow", { skip: !url && "set TEST_DATABASE_URL" }
   try {
     const school = await call(H, "POST", "/platform/schools", { key: "platform-key", body: { slug: "kappa", name: "Kappa", webhook_secret: "kappa-secret" } });
     assert.equal(school.status, 201, JSON.stringify(school));
-    const owner = { key: school.admin_key };
+    // The developer creates the first owner with a password, and the owner signs in.
+    const ownerStaff = await call(H, "POST", `/platform/schools/${school.school.id}/staff`, { key: "platform-key", body: { staff_code: "KAPPAOWN", first_name: "Kappa", last_name: "Owner", role: "owner", password: "Owner-Pass-1" } });
+    assert.equal(ownerStaff.status, 201, JSON.stringify(ownerStaff));
+    const ownerLogin = await call(H, "POST", "/api/auth/login", { body: { staff_code: "KAPPAOWN", password: "Owner-Pass-1" } });
+    assert.equal(ownerLogin.status, 200, "owner signs in");
+    const owner = { token: ownerLogin.token };
     const made = async (code, role) => {
       const created = await call(H, "POST", "/api/dashboard/staff", { ...owner, body: { staff_code: code, first_name: code, last_name: "Test", role } });
       assert.equal(created.status, 201, code);

@@ -309,34 +309,6 @@ async function captureInbound(req, rawBody, check, diagnosis) {
   }
 }
 
-function requireAdminKey(req, res, next) {
-  const provided = getProvidedAdminKey(req);
-  if (!provided) return res.status(401).json({ error: "Unauthorized" });
-  if (!req.schoolSlug || !req.schoolId) return res.status(404).json({ error: "School tenant not found" });
-
-  const storedHash = String(req.schoolAdminApiKeyHash || "").trim();
-  if (storedHash) {
-    const expectedHash = storedHash.replace(/^sha256[:$]/i, "");
-    const providedHash = crypto.createHash("sha256").update(provided, "utf8").digest("hex");
-    if (!timingSafeEqualHex(providedHash, expectedHash)) {
-      return res.status(403).json({ error: "Forbidden" });
-    }
-    return next();
-  }
-
-  const localHost = isLocalHost(req.headers.host);
-  if (
-    process.env.NODE_ENV !== "production" &&
-    localHost &&
-    req.schoolSlug === "default" &&
-    ADMIN_API_KEY &&
-    timingSafeEqualText(provided, ADMIN_API_KEY)
-  ) {
-    return next();
-  }
-  return res.status(403).json({ error: "Forbidden" });
-}
-
 function requirePlatformAdminKey(req, res, next) {
   const provided = getProvidedAdminKey(req);
   if (!provided) return res.status(401).json({ error: "Unauthorized" });
@@ -403,32 +375,21 @@ async function resolveSchoolTenant(req, res, next) {
   if (!slug) return res.status(404).json({ error: "School tenant not found" });
   req.schoolSlug = slug;
 
-  const providedKey = getProvidedAdminKey(req);
-  const localDefaultFallback = process.env.NODE_ENV !== "production" &&
-    isLocalHost(req.headers.host) &&
-    slug === "default" &&
-    Boolean(ADMIN_API_KEY);
-  const localWithoutCredential = process.env.NODE_ENV !== "production" &&
-    isLocalHost(req.headers.host) &&
-    slug === "default" &&
-    !providedKey;
-
-  if (localDefaultFallback || localWithoutCredential) {
+  // Local development only: the default school answers on localhost without a sign-in address.
+  if (process.env.NODE_ENV !== "production" && isLocalHost(req.headers.host) && slug === "default") {
     req.schoolId = LOCAL_DEFAULT_SCHOOL_ID;
     req.schoolName = "EDUBASE Default School";
-    req.schoolAdminApiKeyHash = "";
     return next();
   }
 
   try {
     const { rows } = await pool.query(
-      "SELECT id, slug, name, admin_api_key_hash, webhook_secret FROM schools WHERE slug = $1 AND status = 'active'",
+      "SELECT id, slug, name, webhook_secret FROM schools WHERE slug = $1 AND status = 'active'",
       [slug]
     );
     if (!rows.length) return res.status(404).json({ error: "School tenant not found" });
     req.schoolId = rows[0].id;
     req.schoolName = rows[0].name;
-    req.schoolAdminApiKeyHash = rows[0].admin_api_key_hash;
     req.schoolWebhookSecret = rows[0].webhook_secret || "";
     return next();
   } catch (err) {
@@ -742,7 +703,7 @@ app.post(
 // JSON middleware for any non-webhook routes
 app.use(express.json());
 
-const auth = createAuth({ pool, requireAdminKey, requirePlatformAdminKey });
+const auth = createAuth({ pool, requirePlatformAdminKey });
 
 // Sign-in routes sit before the dashboard guard.
 function requireSchoolLoginLink(req, res, next) {
@@ -764,17 +725,7 @@ app.post("/api/auth/platform-key-login", (req, res) => {
   }
   return auth.platformLogin(req, res);
 });
-app.post("/api/auth/key-login", (req, res, next) => {
-  const key = typeof req.body?.key === "string" ? req.body.key.trim() : "";
-  if (!key || key.length > 300) return res.status(400).json({ error: "Enter your key" });
-  if (!auth.allowKeyAttempt(req)) return res.status(429).json({ error: "Too many attempts. Try again in 15 minutes." });
-  req.headers["x-admin-key"] = key;
-  return next();
-}, requireSchoolLoginLink, resolveSchoolTenant, requireAdminKey, auth.schoolKeyLogin);
 app.get("/api/auth/me", resolveSchoolTenant, (req, res, next) => {
-  if (!req.header("x-session-token")) {
-    return requireAdminKey(req, res, () => res.json({ actor: { role: "owner", staffId: null, name: "Admin key" }, school: req.schoolName }));
-  }
   req.originalUrl = "/api/dashboard/school";
   return auth.requireAuth(req, res, () => res.json({ actor: req.actor, school: req.schoolName }));
 });
@@ -792,9 +743,12 @@ app.get("/school/:slug", (req, res) => {
 registerSchoolRoutes(app, { pool, requirePlatformAdminKey: auth.requirePlatform });
 app.get("/platform/me", auth.requirePlatform, (req, res) => res.json({ actor: req.actor }));
 
-// Resolve each host tenant, then check the admin key or staff session and role.
+// Resolve each host tenant, then check the staff session and role.
 app.use("/api/dashboard", resolveSchoolTenant, auth.requireAuth);
 app.post("/api/dashboard/staff/:id/password", auth.setPassword);
+// Each signed-in person changes their own password and login code.
+app.post("/api/dashboard/account/password", auth.changeOwnPassword);
+app.post("/api/dashboard/account/login", auth.changeOwnLogin);
 registerLedgerRoutes(app, { pool });
 
 const STAFF_ROLES = new Set(["owner", "admin", "bursar", "storekeeper", "teacher"]);
@@ -1253,6 +1207,13 @@ app.patch("/api/dashboard/staff", async (req, res) => {
   }
   const id = optionalProfileId(body.id);
   if (!id.valid || id.value === null) return res.status(400).json({ error: "A valid staff id is required" });
+  if (Object.prototype.hasOwnProperty.call(body, "staff_code")) {
+    // Owner and admin logins are changed by the developer only.
+    const target = await pool.query("SELECT role FROM staff WHERE id = $1 AND school_id = $2", [id.value, req.schoolId]);
+    if (["owner", "admin"].includes(target.rows[0]?.role)) {
+      return res.status(403).json({ error: "Only the developer can change an owner's or admin's login", code: "role_forbidden" });
+    }
+  }
 
   const updates = [];
   const values = [];
@@ -2991,6 +2952,7 @@ for (const [route, file] of [
   ["/routes.js", "routes.js"],
   ["/action-bar.js", "action-bar.js"],
   ["/results-entry.js", "results-entry.js"],
+  ["/account.js", "account.js"],
 ]) {
   app.get(route, (req, res) => res.sendFile(path.join(FRONTEND_DIR, file)));
 }

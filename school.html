@@ -22,18 +22,11 @@
         <tbody>
           <tr><th>Sign-in address</th><td id="schoolAddress"></td></tr>
           <tr><th>Public homepage</th><td id="schoolHomeAddress"></td></tr>
-          <tr><th>Admin key</th><td id="schoolAdminKey"></td></tr>
           <tr><th>Webhook secret</th><td id="schoolWebhook"></td></tr>
         </tbody>
       </table></div>
       <div class="action-group">
-        <button id="newAdminKey" class="secondary" type="button">New admin key</button>
         <button id="setWebhook" class="secondary" type="button">Set webhook secret</button>
-      </div>
-      <div id="adminKeyBox" class="hidden">
-        <p class="modal-sub">Copy this key now. It is shown only once.</p>
-        <p id="adminKeyLine" class="results-summary mono"></p>
-        <button id="clearAdminKey" class="secondary" type="button">I have saved it, clear</button>
       </div>
     </section>
 
@@ -65,6 +58,13 @@
         <button type="submit">Save password</button>
       </form>
       <p id="passwordMessage" class="profile-message" aria-live="polite"></p>
+      <form id="loginCodeForm" class="profile-form">
+        <h3>Set a login code</h3>
+        <label>Staff member<select name="staff_id" id="loginStaff" required></select></label>
+        <label>New login code (3 to 30 letters, numbers or hyphens)<input name="staff_code" maxlength="30" required autocomplete="off" /></label>
+        <button type="submit">Save login code</button>
+      </form>
+      <p id="loginCodeMessage" class="profile-message" aria-live="polite"></p>
       <div class="table-wrap"><table>
         <thead><tr><th>Name</th><th>Role</th><th>Staff code</th><th>Login</th></tr></thead>
         <tbody id="staffBody"><tr><td colspan="4" class="muted">Loading staff...</td></tr></tbody>

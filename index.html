@@ -19,6 +19,7 @@
     <div class="actions">
       <input id="searchInput" class="hidden" type="search" placeholder="Search reference or payer..." />
       <span id="actorBadge" class="badge"></span>
+      <button id="myLoginBtn" class="secondary" type="button">My login</button>
       <button id="signOutBtn" class="secondary" type="button">Sign out</button>
       <button id="refreshBtn" class="hidden" type="button">Refresh</button>
     </div>
@@ -129,6 +130,28 @@
       <h2 id="teacherMenuHomeTitle" tabindex="-1">Teacher dashboard</h2>
       <p>Choose a menu item to work with your academic term, assigned classes, student scores, results, or evaluations.</p>
     </section>
+
+    <div id="accountView" class="dashboard-view hidden" role="region" aria-labelledby="accountTitle">
+      <section class="panel">
+        <h2 id="accountTitle">My login</h2>
+        <p class="muted">Change your own password and login code. You need your current password for either change.</p>
+        <form id="accountPasswordForm" class="profile-form">
+          <h3>Change password</h3>
+          <label>Current password<input name="current_password" type="password" required autocomplete="current-password" /></label>
+          <label>New password (at least 8 characters)<input name="new_password" type="password" minlength="8" required autocomplete="new-password" /></label>
+          <label>Confirm new password<input name="confirm_password" type="password" minlength="8" required autocomplete="new-password" /></label>
+          <button type="submit">Change password</button>
+        </form>
+        <p id="accountPasswordMessage" class="profile-message" aria-live="polite"></p>
+        <form id="accountLoginForm" class="profile-form">
+          <h3>Change login code</h3>
+          <label>Current password<input name="current_password" type="password" required autocomplete="current-password" /></label>
+          <label>New login code (3 to 30 letters, numbers or hyphens)<input name="staff_code" maxlength="30" required autocomplete="off" /></label>
+          <button type="submit">Change login code</button>
+        </form>
+        <p id="accountLoginMessage" class="profile-message" aria-live="polite"></p>
+      </section>
+    </div>
 
     <div id="paymentsView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="paymentsMenuItem">
       <section class="kpis">
@@ -857,6 +880,7 @@
   <script src="/routes.js"></script>
   <script src="/action-bar.js"></script>
   <script src="/results-entry.js"></script>
+  <script src="/account.js"></script>
   <script src="/script.js"></script>
 </body>
 </html>

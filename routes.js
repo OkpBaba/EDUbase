@@ -1,5 +1,6 @@
 // Dashboard addresses. Each section has its own page: /dashboard/students, /dashboard/academics/score-entry, and so on.
 const DASH_SECTIONS = {
+  account: { view: "accountView", label: "My login" },
   students: { view: "studentsView", label: "Students" },
   classes: { view: "classesView", label: "Classes" },
   inventory: { view: "inventoryView", label: "Inventory" },
