@@ -663,10 +663,11 @@ async function loadStaff() {
       ? filtered.map((person) => `<tr>
           <td>${escapeHtml(person.staff_code)}</td>
           <td>${escapeHtml(`${person.first_name} ${person.last_name}`)}</td>
-          <td>${escapeHtml(person.role)}</td>
+          <td><span class="badge badge-${escapeHtml(person.role)}">${escapeHtml(person.role)}</span></td>
           <td>${escapeHtml(person.email || person.phone || "—")}</td>
-          <td>${escapeHtml(person.status)}</td>
+          <td><span class="badge badge-${escapeHtml(person.status)}">${escapeHtml(person.status)}</span></td>
           <td><button type="button" class="secondary small" data-password="${escapeHtml(person.id)}">${person.has_login ? "Reset password" : "Set password"}</button>
+            <span class="badge ${person.has_login ? "badge-has-login" : "badge-no-login"}">${person.has_login ? "Has a password" : "No password"}</span>
             ${person.role === "teacher" ? `<button type="button" class="secondary small" data-assign="${escapeHtml(person.id)}" data-name="${escapeHtml(`${person.first_name} ${person.last_name}`)}">Assignments</button>` : ""}</td>
         </tr>`).join("")
       : `<tr><td colspan="6" class="muted">No matching staff profiles.</td></tr>`;
@@ -711,8 +712,8 @@ async function openAssignments(staffId, name) {
   ]);
   populateAcademicSelect("assignmentClass", classes.classes || [], classLabel, "Select class");
   const subjectSelect = document.getElementById("assignmentSubject");
-  subjectSelect.replaceChildren(new Option("Class teacher (all subjects + skills records)", ""));
-  for (const subject of subjects.subjects || []) subjectSelect.add(new Option(`Teaches ${subject.name} only`, String(subject.id)));
+  subjectSelect.replaceChildren(new Option("Whole class (all subjects, attendance and skills)", ""));
+  for (const subject of subjects.subjects || []) subjectSelect.add(new Option(subject.name, String(subject.id)));
   await renderAssignments();
   document.getElementById("assignmentPanel").scrollIntoView({ block: "nearest" });
 }
@@ -723,8 +724,8 @@ async function renderAssignments() {
   const mine = (data.assignments || []).filter((a) => String(a.staff_id) === String(assignStaffId));
   body.innerHTML = mine.length
     ? mine.map((a) => `<tr><td>${escapeHtml(a.class_name)}</td>
-        <td>${a.subject_id ? escapeHtml(a.subject_name) : "Class teacher (all subjects + skills)"}</td>
-        <td><button type="button" class="secondary small" data-remove="${escapeHtml(a.id)}">Remove</button></td></tr>`).join("")
+        <td>${a.subject_id ? escapeHtml(a.subject_name) : "Whole class (all subjects, attendance and skills)"}</td>
+        <td><button type="button" class="secondary small danger" data-remove="${escapeHtml(a.id)}">Remove</button></td></tr>`).join("")
     : `<tr><td colspan="3" class="muted">No assignments yet. This teacher cannot enter anything until you add one.</td></tr>`;
   body.querySelectorAll("button[data-remove]").forEach((button) => {
     button.addEventListener("click", async () => {

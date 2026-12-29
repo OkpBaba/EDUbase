@@ -1419,6 +1419,10 @@ app.get("/api/dashboard/teaching-assignments", async (req, res) => {
   }
 });
 
+// A teacher either takes a whole class (every subject, plus attendance and skills) or up to
+// MAX_SUBJECTS_PER_CLASS named subjects in that class. Primary and nursery teachers usually take the whole class.
+const MAX_SUBJECTS_PER_CLASS = 6;
+
 app.post("/api/dashboard/teaching-assignments", async (req, res) => {
   const body = req.body;
   if (!isObjectBody(body) || hasUnexpectedFields(body, new Set(["staff_id", "class_id", "subject_id"]))) {
@@ -1431,22 +1435,58 @@ app.post("/api/dashboard/teaching-assignments", async (req, res) => {
   if (!staffId || !classId || (hasSubject && !subjectId)) {
     return res.status(400).json({ error: "Teacher and class are required; subject must be a valid id" });
   }
+  const school = tenantIdSql(req);
+  let client;
   try {
-    const school = tenantIdSql(req);
-    const { rows } = await pool.query(
+    client = await pool.connect();
+    await client.query("BEGIN");
+    // Lock the teacher's row so two admins adding subjects at once cannot exceed the limit.
+    const { rows: teacherRows } = await client.query(
+      `SELECT id FROM staff WHERE id = $1 AND school_id = $2 AND role = 'teacher' FOR UPDATE`, [staffId, req.schoolId]
+    );
+    const { rows: classRows } = await client.query(`SELECT id FROM classes WHERE id = $1 AND school_id = $2`, [classId, req.schoolId]);
+    if (!teacherRows.length || !classRows.length) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Teacher, class or subject not found (only staff with the teacher role can be assigned)" });
+    }
+    const { rows: existing } = await client.query(
+      `SELECT COUNT(*) FILTER (WHERE subject_id IS NULL)::int AS whole_class,
+              COUNT(*) FILTER (WHERE subject_id IS NOT NULL)::int AS subjects
+       FROM teaching_assignments WHERE school_id = $1 AND staff_id = $2 AND class_id = $3`,
+      [req.schoolId, staffId, classId]
+    );
+    const { whole_class: wholeClass, subjects } = existing[0];
+    if (subjectId === null && subjects > 0) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "This teacher already takes subjects in that class. Remove those first to assign the whole class." });
+    }
+    if (subjectId !== null && wholeClass > 0) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "This teacher already takes the whole class. Remove that first to pick subjects." });
+    }
+    if (subjectId !== null && subjects >= MAX_SUBJECTS_PER_CLASS) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: `A teacher can take up to ${MAX_SUBJECTS_PER_CLASS} subjects in one class.` });
+    }
+    const { rows } = await client.query(
       `INSERT INTO teaching_assignments (school_id, staff_id, class_id, subject_id)
        SELECT ${school}, $1, $2, $3
-       WHERE EXISTS (SELECT 1 FROM staff WHERE id = $1 AND school_id = ${school} AND role = 'teacher')
-         AND EXISTS (SELECT 1 FROM classes WHERE id = $2 AND school_id = ${school})
-         AND ($3::bigint IS NULL OR EXISTS (SELECT 1 FROM subjects WHERE id = $3 AND school_id = ${school}))
+       WHERE ($3::bigint IS NULL OR EXISTS (SELECT 1 FROM subjects WHERE id = $3 AND school_id = ${school}))
        RETURNING id, staff_id, class_id, subject_id`,
       [staffId, classId, subjectId]
     );
-    if (!rows.length) return res.status(404).json({ error: "Teacher, class or subject not found (only staff with the teacher role can be assigned)" });
+    if (!rows.length) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Subject not found" });
+    }
+    await client.query("COMMIT");
     return res.status(201).json({ assignment: rows[0] });
   } catch (err) {
+    if (client) await client.query("ROLLBACK").catch(() => {});
     if (err.code === "23505") return res.status(409).json({ error: "That assignment already exists" });
     return handleAcademicError(res, err, "Failed to save assignment");
+  } finally {
+    if (client) client.release();
   }
 });
 
@@ -2952,6 +2992,13 @@ for (const [route, file] of [
 ]) {
   app.get(route, (req, res) => res.sendFile(path.join(FRONTEND_DIR, file)));
 }
+
+// Self-hosted interface font (Inter), so pages do not depend on an outside font service.
+app.get(/^\/fonts\/inter-latin-(400|500|600|700)-normal\.woff2$/, (req, res) => {
+  res.set("Cache-Control", "public, max-age=2592000, immutable");
+  res.type("font/woff2");
+  return res.sendFile(path.join(FRONTEND_DIR, "fonts", path.basename(req.path)));
+});
 
 // Each dashboard section has its own address (/dashboard/students, /dashboard/academics/score-entry).
 // The page itself is the same dashboard file; the browser script opens the right section.

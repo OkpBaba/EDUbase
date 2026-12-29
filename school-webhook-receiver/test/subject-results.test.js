@@ -122,7 +122,31 @@ test("class-and-subject results flow", { skip: !url && "set TEST_DATABASE_URL" }
 
     const att = "/api/dashboard/attendance";
     assert.equal((await call(H, "GET", `${att}?session_id=${term.id}&class_id=${cls.id}`, t)).status, 403, "subject teachers do not keep attendance");
+    // A teacher takes either the whole class or subjects in it: Maths comes off before the whole class is given.
+    assert.equal((await call(H, "POST", "/api/dashboard/teaching-assignments", { ...owner, body: { staff_id: teacher.id, class_id: cls.id } })).status, 409, "whole class refused while a subject is held");
+    assert.equal((await call(H, "DELETE", `/api/dashboard/teaching-assignments/${assign.assignment.id}`, owner)).status, 200);
     assert.equal((await call(H, "POST", "/api/dashboard/teaching-assignments", { ...owner, body: { staff_id: teacher.id, class_id: cls.id } })).status, 201);
+    // Up to six subjects in one class, and never alongside the whole class.
+    const capTeacher = await made("sr-cap", "teacher");
+    const capClass = (await call(H, "POST", "/api/dashboard/classes", { ...owner, body: { name: "Basic 3", level: "Primary" } })).class;
+    const subjectIds = [];
+    for (let i = 1; i <= 7; i += 1) {
+      subjectIds.push((await call(H, "POST", "/api/dashboard/subjects", { ...owner, body: { name: `Extra ${i}`, code: `EX${i}` } })).subject.id);
+    }
+    assert.equal((await call(H, "POST", "/api/dashboard/teaching-assignments", { ...owner, body: { staff_id: capTeacher.id, class_id: capClass.id } })).status, 201);
+    assert.equal((await call(H, "POST", "/api/dashboard/teaching-assignments", { ...owner, body: { staff_id: capTeacher.id, class_id: capClass.id, subject_id: subjectIds[0] } })).status, 409, "subjects refused alongside the whole class");
+    const capWhole = (await call(H, "GET", "/api/dashboard/teaching-assignments", owner)).assignments.find((a) => a.staff_id === capTeacher.id);
+    assert.equal((await call(H, "DELETE", `/api/dashboard/teaching-assignments/${capWhole.id}`, owner)).status, 200);
+    const capped = [];
+    for (const subjectId of subjectIds.slice(0, 6)) {
+      const added = await call(H, "POST", "/api/dashboard/teaching-assignments", { ...owner, body: { staff_id: capTeacher.id, class_id: capClass.id, subject_id: subjectId } });
+      assert.equal(added.status, 201);
+      capped.push(added.assignment.id);
+    }
+    assert.equal((await call(H, "POST", "/api/dashboard/teaching-assignments", { ...owner, body: { staff_id: capTeacher.id, class_id: capClass.id, subject_id: subjectIds[6] } })).status, 409, "a seventh subject in one class is refused");
+    assert.equal((await call(H, "POST", "/api/dashboard/teaching-assignments", { ...owner, body: { staff_id: capTeacher.id, class_id: capClass.id, subject_id: subjectIds[0] } })).status, 409, "the same subject twice is refused");
+    assert.equal((await call(H, "DELETE", `/api/dashboard/teaching-assignments/${capped[0]}`, owner)).status, 200);
+    assert.equal((await call(H, "POST", "/api/dashboard/teaching-assignments", { ...owner, body: { staff_id: capTeacher.id, class_id: capClass.id, subject_id: subjectIds[6] } })).status, 201, "a freed place takes a new subject");
     assert.equal((await call(H, "POST", att, { ...t, body: { session_id: term.id, class_id: cls.id, rows: [{ student_id: s1.id, times_present: 30, times_school_opened: 20 }] } })).status, 400);
     const saved = await call(H, "POST", att, { ...t, body: { session_id: term.id, class_id: cls.id, rows: [{ student_id: s1.id, times_present: 18, times_school_opened: 20 }] } });
     assert.equal(saved.status, 200);

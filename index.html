@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>EDUBASE — School Owner Payment & Store Desk</title>
+  <link rel="preload" href="/fonts/inter-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body class="locked">
@@ -140,7 +141,7 @@
           <label>Current password<input name="current_password" type="password" required autocomplete="current-password" /></label>
           <label>New password (at least 8 characters)<input name="new_password" type="password" minlength="8" required autocomplete="new-password" /></label>
           <label>Confirm new password<input name="confirm_password" type="password" minlength="8" required autocomplete="new-password" /></label>
-          <button type="submit">Change password</button>
+          <div class="form-actions"><button type="submit">Change password</button></div>
         </form>
         <p id="accountPasswordMessage" class="profile-message" aria-live="polite"></p>
       </section>
@@ -208,7 +209,7 @@
           <label>Guardian name<input name="guardian_name" /></label>
           <label>Guardian phone<input name="guardian_phone" type="tel" /></label>
           <label>Guardian email<input name="guardian_email" type="email" /></label>
-          <button type="submit">Add Student</button>
+          <div class="form-actions"><button type="submit">Add Student</button></div>
         </form>
         <p id="studentMessage" class="profile-message" aria-live="polite"></p>
         <div class="table-wrap">
@@ -229,7 +230,7 @@
           <label>Class name<input name="name" required /></label>
           <label>Level<input name="level" required /></label>
           <label>Section (optional)<input name="section" /></label>
-          <button type="submit">Add class</button>
+          <div class="form-actions"><button type="submit">Add class</button></div>
         </form>
         <p id="classMessage" class="profile-message" aria-live="polite"></p>
       </section>
@@ -250,7 +251,7 @@
           <label>Item name<input name="name" maxlength="120" required /></label>
           <label>Unit price<input name="unit_price" type="number" min="0" step="0.01" required /></label>
           <label>Opening quantity<input name="opening_quantity" type="number" min="0" step="0.001" value="0" required /></label>
-          <button type="submit">Add inventory item</button>
+          <div class="form-actions"><button type="submit">Add inventory item</button></div>
         </form>
         <p id="inventoryMessage" class="profile-message" aria-live="polite"></p>
       </section>
@@ -290,7 +291,7 @@
             <select id="teacherClassAssignments" name="class_ids" multiple size="5"></select>
           </label>
           <p id="teacherClassAssignmentHelp" class="modal-sub hidden">Select classes this teacher can handle. You can add subject-specific assignments afterward.</p>
-          <button type="submit">Add Staff</button>
+          <div class="form-actions"><button type="submit">Add Staff</button></div>
         </form>
         <p id="staffMessage" class="profile-message" aria-live="polite"></p>
         <div class="table-wrap">
@@ -306,15 +307,15 @@
           <h2 id="assignmentTitle">Teaching assignments</h2>
           <button type="button" id="assignmentClose" class="secondary small">Close</button>
         </div>
-        <p class="muted">Nursery and primary: make the teacher the class teacher of a class. Secondary: add each subject they teach in a class; make them class teacher only for their own form class.</p>
+        <p class="muted">Nursery and primary: choose Whole class to give the teacher every subject in that class, with attendance and skills records. Secondary: add each subject they teach from the drop-down, in any class. A teacher can take up to 6 subjects in one class, or the whole class, not both.</p>
         <form id="assignmentForm" class="profile-form">
           <label>Class<select id="assignmentClass" required></select></label>
-          <label>Role in that class
+          <label>Subject
             <select id="assignmentSubject">
-              <option value="">Class teacher (all subjects + skills records)</option>
+              <option value="">Whole class (all subjects, attendance and skills)</option>
             </select>
           </label>
-          <button type="submit">Add</button>
+          <div class="form-actions"><button type="submit">Add</button></div>
         </form>
         <p id="assignmentMessage" class="profile-message" aria-live="polite"></p>
         <div class="table-wrap"><table>
@@ -347,7 +348,7 @@
           <h3>Add Subject</h3>
           <label>Subject name<input name="name" required /></label>
           <label>Subject code<input name="code" required /></label>
-          <button type="submit">Add Subject</button>
+          <div class="form-actions"><button type="submit">Add Subject</button></div>
         </form>
         <p id="subjectMessage" class="profile-message" aria-live="polite"></p>
         <div class="table-wrap"><table>
@@ -363,7 +364,7 @@
           <label>Session name<input name="session_name" placeholder="e.g. 2026/2027" required /></label>
           <label>Term<input name="term" placeholder="e.g. First Term" required /></label>
           <label class="checkbox-label"><input name="is_current" type="checkbox" /> Current session</label>
-          <button type="submit">Add Session</button>
+          <div class="form-actions"><button type="submit">Add Session</button></div>
         </form>
         <p id="sessionMessage" class="profile-message" aria-live="polite"></p>
         <div class="table-wrap"><table>
@@ -387,7 +388,7 @@
             </select>
           </label>
           <label>Maximum score<input name="max_score" type="number" min="0.01" step="0.01" required /></label>
-          <button type="submit">Create Assessment</button>
+          <div class="form-actions"><button type="submit">Create Assessment</button></div>
         </form>
         <p id="assessmentMessage" class="profile-message" aria-live="polite"></p>
         <div class="table-wrap"><table>
@@ -427,7 +428,7 @@
             <thead><tr><th>Pupil</th><th>Times school opened</th><th>Times present</th></tr></thead>
             <tbody id="attendanceBody"><tr><td colspan="3" class="muted">Choose a class and term to load pupils.</td></tr></tbody>
           </table></div>
-          <button type="submit">Save attendance</button>
+          <div class="form-actions"><button type="submit">Save attendance</button></div>
         </form>
         <p id="attendanceMessage" class="profile-message" aria-live="polite"></p>
       </section>
@@ -438,7 +439,7 @@
         <form id="resultsForm" class="profile-form">
           <label>Pupil<select id="resultsStudent" required></select></label>
           <label>Term<select id="resultsSession" required></select></label>
-          <button type="submit">View term report</button>
+          <div class="form-actions"><button type="submit">View term report</button></div>
         </form>
         <p id="resultsSummary" class="results-summary" aria-live="polite"></p>
         <div class="table-wrap"><table>
@@ -457,7 +458,7 @@
           <label>CA2 maximum<input name="ca2" type="number" min="1" max="100" step="1" required /></label>
           <label>Exam maximum<input name="exam" type="number" min="1" max="100" step="1" required /></label>
           <p id="scoreRatioTotal" class="results-summary" aria-live="polite"></p>
-          <button type="submit">Save score ratios</button>
+          <div class="form-actions"><button type="submit">Save score ratios</button></div>
         </form>
         <p id="scoreRatioMessage" class="profile-message" aria-live="polite"></p>
       </section>
@@ -468,7 +469,7 @@
         <form id="commentForm" class="profile-form">
           <label>Comment<input name="comment_text" maxlength="160" required /></label>
           <label>Minimum total (optional)<input name="min_percentage" type="number" min="0" max="100" step="1" /></label>
-          <button type="submit">Add comment</button>
+          <div class="form-actions"><button type="submit">Add comment</button></div>
         </form>
         <p id="commentMessage" class="profile-message" aria-live="polite"></p>
         <div class="table-wrap"><table>
@@ -487,7 +488,7 @@
         </div>
         <form id="enrolmentForm" class="profile-form">
           <div id="enrolmentList" class="enrol-list"><p class="muted">Choose a term, class and subject.</p></div>
-          <button type="submit">Save enrolment</button>
+          <div class="form-actions"><button type="submit">Save enrolment</button></div>
         </form>
         <p id="enrolmentMessage" class="profile-message" aria-live="polite"></p>
       </section>
@@ -507,7 +508,7 @@
           <label>Question<textarea name="question_text" required></textarea></label>
           <label>Options JSON<textarea name="options_json" placeholder='["Option A", "Option B"]'></textarea></label>
           <label>Correct answer<input name="correct_answer" required /></label>
-          <button type="submit">Add Question</button>
+          <div class="form-actions"><button type="submit">Add Question</button></div>
         </form>
         <p id="questionMessage" class="profile-message" aria-live="polite"></p>
         <div class="table-wrap"><table>
@@ -525,7 +526,7 @@
           <label>Student<select id="skillsStudent" required></select></label>
           <div id="skillsGrid"></div>
           <label>Strengths and comments<textarea id="skillsStrengths" maxlength="1000"></textarea></label>
-          <button type="submit">Save skills record</button>
+          <div class="form-actions"><button type="submit">Save skills record</button></div>
         </form>
         <p id="skillsMessage" class="profile-message" aria-live="polite"></p>
       </section>
@@ -546,7 +547,7 @@
             </table></div>
             <button id="addGradingBand" class="secondary" type="button">Add grade band</button>
           </div>
-          <button type="submit">Save grading scale</button>
+          <div class="form-actions"><button type="submit">Save grading scale</button></div>
         </form>
         <p id="gradingScaleMessage" class="profile-message" aria-live="polite"></p>
       </section>
@@ -573,7 +574,7 @@
           </label>
           <label>Footer note (optional)<input name="footer_note" maxlength="200" placeholder="e.g. Call the bursar on 0800 000 000 for help" /></label>
           <div class="action-group">
-            <button type="submit">Save sign-in page</button>
+            <div class="form-actions"><button type="submit">Save sign-in page</button></div>
             <a id="signInPreview" class="button secondary" target="_blank" rel="noopener" href="/">Preview sign-in page</a>
           </div>
         </form>
@@ -601,7 +602,7 @@
           </label>
           <label>Footer note (optional)<input name="footer_note" maxlength="200" /></label>
           <div class="action-group">
-            <button type="submit">Save public homepage</button>
+            <div class="form-actions"><button type="submit">Save public homepage</button></div>
             <a id="homePagePreview" class="button secondary" target="_blank" rel="noopener" href="/">Preview homepage</a>
           </div>
         </form>
@@ -628,7 +629,7 @@
           </label>
           <label>Footer note (optional)<input name="footer_note" maxlength="200" /></label>
           <div class="action-group">
-            <button type="submit">Save school portal</button>
+            <div class="form-actions"><button type="submit">Save school portal</button></div>
           </div>
         </form>
         <p id="portalPageMessage" class="profile-message" aria-live="polite"></p>
@@ -646,7 +647,7 @@
           <label>Item or fee name<input id="ledgerItem" required placeholder="e.g. School uniform" /></label>
           <label>Quantity<input id="ledgerQty" type="number" min="0.001" step="0.001" value="1" required /></label>
           <label>Unit price<input id="ledgerPrice" type="number" min="0" step="0.01" required /></label>
-          <button type="submit">Add ledger line</button>
+          <div class="form-actions"><button type="submit">Add ledger line</button></div>
         </form>
         <p id="ledgerMessage" class="profile-message" aria-live="polite"></p>
       </section>
@@ -679,7 +680,7 @@
           </label>
           <label>From<input id="reportFrom" name="from" type="date" /></label>
           <label>To<input id="reportTo" name="to" type="date" /></label>
-          <button type="submit">Apply filters</button>
+          <div class="form-actions"><button type="submit">Apply filters</button></div>
         </form>
         <p id="reportsMessage" class="profile-message" aria-live="polite"></p>
       </section>
@@ -817,7 +818,7 @@
         </label>
 
         <div class="modal-actions">
-          <button type="submit">Save Details</button>
+          <div class="form-actions"><button type="submit">Save Details</button></div>
           <button id="printBtn" type="button" class="secondary">Save &amp; Print Receipt</button>
         </div>
       </form>

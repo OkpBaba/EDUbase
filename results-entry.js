@@ -365,7 +365,7 @@
       ? comments.map((item) => `<tr>
           <td>${escapeHtml(item.comment_text)}</td>
           <td>${item.min_percentage === null || item.min_percentage === undefined ? "General (any total)" : `Totals of ${escapeHtml(item.min_percentage)} and above`}</td>
-          <td><button type="button" class="secondary small" data-delete-comment="${escapeHtml(item.id)}">Remove</button></td>
+          <td><button type="button" class="secondary small danger" data-delete-comment="${escapeHtml(item.id)}">Remove</button></td>
         </tr>`).join("")
       : `<tr><td colspan="3" class="muted">No comments yet. Add a few for teachers to choose from.</td></tr>`;
   }
