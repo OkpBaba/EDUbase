@@ -36,7 +36,9 @@ function registerLedgerRoutes(app, { pool }) {
   app.get("/api/dashboard/inventory-items", async (req, res) => {
     try {
       const { rows } = await pool.query(
-        `SELECT i.id, i.name, i.unit_price,
+        `SELECT i.id, i.name, i.unit_price, i.category, i.description, i.stock_code,
+                i.status, i.applicable_level, i.applicable_class_id,
+                i.book_level, i.book_subject, i.edition, i.term, i.low_stock_threshold,
                 COALESCE(SUM(CASE WHEN m.movement_type = 'received' THEN m.quantity ELSE -m.quantity END), 0) AS quantity_on_hand
          FROM inventory_items i
          LEFT JOIN inventory_stock_movements m
@@ -51,7 +53,11 @@ function registerLedgerRoutes(app, { pool }) {
   });
 
   app.post("/api/dashboard/inventory-items", async (req, res) => {
-    const allowedFields = new Set(["name", "unit_price", "opening_quantity"]);
+    const allowedFields = new Set([
+      "name", "unit_price", "opening_quantity", "category", "description", "stock_code",
+      "status", "applicable_level", "applicable_class_id", "book_level", "book_subject",
+      "edition", "term", "low_stock_threshold",
+    ]);
     if (!req.body || typeof req.body !== "object" || Array.isArray(req.body) ||
         Object.keys(req.body).some((field) => !allowedFields.has(field))) {
       return res.status(400).json({ error: "Invalid inventory item fields" });
@@ -59,15 +65,25 @@ function registerLedgerRoutes(app, { pool }) {
     const name = String(req.body?.name || "").trim();
     const unitPrice = units(req.body?.unit_price, 100, { allowZero: true });
     const openingQuantity = units(req.body?.opening_quantity, 1000, { allowZero: true });
-    if (!name || name.length > 120 || unitPrice === null || openingQuantity === null) {
+    const threshold = units(req.body?.low_stock_threshold, 1000, { allowZero: true });
+    if (!name || name.length > 120 || unitPrice === null || openingQuantity === null || threshold === null) {
       return res.status(400).json({ error: "Item name, valid unit price, and opening quantity are required" });
     }
 
     try {
       const result = await inTransaction(async (db) => {
         const { rows } = await db.query(
-          "INSERT INTO inventory_items (school_id, name, unit_price) VALUES ($1, $2, $3) RETURNING id, name, unit_price",
-          [req.schoolId, name, unitPrice / 100]
+          `INSERT INTO inventory_items
+             (school_id, name, unit_price, category, description, stock_code, status,
+              applicable_level, applicable_class_id, book_level, book_subject, edition, term, low_stock_threshold)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+           RETURNING *`,
+          [req.schoolId, name, unitPrice / 100, req.body.category || null,
+            req.body.description || null, req.body.stock_code || null,
+            req.body.status || "active", req.body.applicable_level || null,
+            req.body.applicable_class_id || null, req.body.book_level || null,
+            req.body.book_subject || null, req.body.edition || null,
+            req.body.term || null, threshold / 1000]
         );
         const item = rows[0];
         if (openingQuantity > 0) {
@@ -259,6 +275,268 @@ function registerLedgerRoutes(app, { pool }) {
       return res.status(result.status).json(result.body);
     } catch (err) {
       if (err.code === "P0001") return res.status(409).json({ error: "That is more than the quantity still owed" });
+      return fail(res, err);
+    }
+  });
+
+  app.get("/api/dashboard/inventory-receipts", async (req, res) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT * FROM inventory_receipts WHERE school_id = $1 ORDER BY received_at DESC, id DESC`,
+        [req.schoolId]
+      );
+      return res.json({ receipts: rows });
+    } catch (err) {
+      return fail(res, err);
+    }
+  });
+
+  app.post("/api/dashboard/inventory-receipts", async (req, res) => {
+    const body = req.body || {};
+    const supplier = String(body.supplier_source || "").trim();
+    const receivedAt = String(body.received_at || "").trim();
+    const lines = Array.isArray(body.lines) ? body.lines : [];
+    if (!supplier || !receivedAt || !lines.length) {
+      return res.status(400).json({ error: "Supplier, received date, and receipt lines are required" });
+    }
+    try {
+      const result = await inTransaction(async (db) => {
+        const receipt = (await db.query(
+          `INSERT INTO inventory_receipts
+             (school_id, supplier_source, delivery_reference, received_at, status, received_by_staff_id, notes)
+           VALUES ($1, $2, $3, $4, 'pending', $5, $6)
+           RETURNING *`,
+          [req.schoolId, supplier, body.delivery_reference || null, receivedAt, req.actor.staffId, body.notes || null]
+        )).rows[0];
+        for (const line of lines) {
+          await db.query(
+            `INSERT INTO inventory_receipt_lines
+               (school_id, receipt_id, inventory_item_id, inventory_item_variation_id, quantity, unit_cost)
+             VALUES ($1, $2, $3, $4, $5, $6)`,
+            [req.schoolId, receipt.id, line.inventory_item_id, line.inventory_item_variation_id || null,
+              line.quantity, line.unit_cost]
+          );
+        }
+        return { status: 201, body: { receipt } };
+      });
+
+      app.post("/api/dashboard/inventory-receipts/:id/approve", async (req, res) => {
+        const receiptId = req.params.id;
+        if (!isId(receiptId)) return res.status(400).json({ error: "Invalid receipt id" });
+        try {
+          const result = await inTransaction(async (db) => {
+            const receipt = (await db.query(
+              "SELECT id, status FROM inventory_receipts WHERE school_id = $1 AND id = $2 FOR UPDATE",
+              [req.schoolId, receiptId]
+            )).rows[0];
+            if (!receipt) return { status: 404, body: { error: "Receipt not found" } };
+            if (receipt.status !== "pending") return { status: 409, body: { error: "Receipt has already been processed" } };
+            const lines = (await db.query(
+              "SELECT * FROM inventory_receipt_lines WHERE school_id = $1 AND receipt_id = $2",
+              [req.schoolId, receiptId]
+            )).rows;
+            for (const line of lines) {
+              await db.query(
+                `INSERT INTO inventory_stock_movements
+                   (school_id, inventory_item_id, inventory_item_variation_id, movement_type,
+                    quantity, recorded_by_staff_id)
+                 VALUES ($1, $2, $3, 'received', $4, $5)`,
+                [req.schoolId, line.inventory_item_id, line.inventory_item_variation_id,
+                  line.quantity, req.actor.staffId]
+              );
+            }
+            const approved = (await db.query(
+              `UPDATE inventory_receipts
+               SET status = 'approved', approved_by_staff_id = $1, approved_at = NOW(), updated_at = NOW()
+               WHERE school_id = $2 AND id = $3
+               RETURNING *`,
+              [req.actor.staffId, req.schoolId, receiptId]
+            )).rows[0];
+            return { status: 200, body: { receipt: approved } };
+          });
+          return res.status(result.status).json(result.body);
+        } catch (err) {
+          return fail(res, err);
+        }
+      });
+      return res.status(result.status).json(result.body);
+    } catch (err) {
+      return fail(res, err);
+    }
+  });
+
+  app.post("/api/dashboard/inventory-adjustments", async (req, res) => {
+    const body = req.body || {};
+    if (!isId(body.inventory_item_id) || !body.adjustment_type || !body.reason || units(body.quantity, 1000) === null) {
+      return res.status(400).json({ error: "Inventory adjustment details are invalid" });
+    }
+    try {
+      const { rows } = await pool.query(
+        `INSERT INTO inventory_adjustments
+           (school_id, inventory_item_id, inventory_item_variation_id, adjustment_type, quantity, reason,
+            recorded_by_staff_id, approved_by_staff_id, approved_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+         RETURNING *`,
+        [req.schoolId, body.inventory_item_id, body.inventory_item_variation_id || null,
+          body.adjustment_type, units(body.quantity, 1000) / 1000, body.reason,
+          req.actor.staffId, req.actor.staffId]
+      );
+      return res.status(201).json({ adjustment: rows[0] });
+    } catch (err) {
+      return fail(res, err);
+    }
+  });
+
+  app.get("/api/dashboard/purchases", async (req, res) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT p.*, COALESCE(SUM(a.amount), 0) AS allocated_amount
+         FROM student_purchases p
+         LEFT JOIN payment_allocations a ON a.school_id = p.school_id AND a.purchase_id = p.id
+         WHERE p.school_id = $1
+         GROUP BY p.id
+         ORDER BY p.created_at DESC`,
+        [req.schoolId]
+      );
+      return res.json({ purchases: rows });
+    } catch (err) {
+      return fail(res, err);
+    }
+  });
+
+  app.post("/api/dashboard/purchases", async (req, res) => {
+    const body = req.body || {};
+    if (!isId(body.student_id) || !Array.isArray(body.lines) || body.lines.length === 0) {
+      return res.status(400).json({ error: "Student and purchase lines are required" });
+    }
+    try {
+      const result = await inTransaction(async (db) => {
+        const purchase = (await db.query(
+          `INSERT INTO student_purchases
+             (school_id, student_id, session_id, term, source, status, created_by_staff_id)
+           VALUES ($1, $2, $3, $4, 'staff', 'draft', $5)
+           RETURNING *`,
+          [req.schoolId, body.student_id, body.session_id || null, body.term || null, req.actor.staffId]
+        )).rows[0];
+        for (const line of body.lines) {
+          await db.query(
+            `INSERT INTO student_purchase_lines
+               (school_id, purchase_id, inventory_item_id, inventory_item_variation_id,
+                item_name, item_description, stock_code, variation_label, quantity, unit_price, line_total)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+            [req.schoolId, purchase.id, line.inventory_item_id || null,
+              line.inventory_item_variation_id || null, line.item_name, line.item_description || null,
+              line.stock_code || null, line.variation_label || null, line.quantity,
+              line.unit_price, Number(line.quantity) * Number(line.unit_price)]
+          );
+        }
+        return { status: 201, body: { purchase } };
+      });
+      return res.status(result.status).json(result.body);
+    } catch (err) {
+      return fail(res, err);
+    }
+  });
+
+  app.post("/api/dashboard/purchases/:id/allocations", async (req, res) => {
+    const purchaseId = req.params.id;
+    const reference = String(req.body?.payment_reference || "").trim();
+    const amount = units(req.body?.amount, 100);
+    if (!isId(purchaseId) || !reference || amount === null) {
+      return res.status(400).json({ error: "Purchase, payment reference and amount are required" });
+    }
+    try {
+      const { rows } = await pool.query(
+        `INSERT INTO payment_allocations
+           (school_id, purchase_id, payment_reference, amount, allocated_by_staff_id)
+         SELECT $1, $2, $3, $4, $5
+         WHERE EXISTS (
+           SELECT 1 FROM student_purchases
+           WHERE school_id = $1 AND id = $2
+         )
+         RETURNING *`,
+        [req.schoolId, purchaseId, reference, amount / 100, req.actor.staffId]
+      );
+      if (!rows.length) return res.status(404).json({ error: "Purchase not found" });
+      return res.status(201).json({ allocation: rows[0] });
+    } catch (err) {
+      if (err.code === "23503" || err.code === "23505") return res.status(409).json({ error: "Allocation is invalid or already exists" });
+      return fail(res, err);
+    }
+  });
+
+  app.post("/api/dashboard/purchases/:id/collections", async (req, res) => {
+    const purchaseId = req.params.id;
+    if (!isId(purchaseId) || !Array.isArray(req.body?.lines) || !req.body.lines.length) {
+      return res.status(400).json({ error: "Purchase and collection lines are required" });
+    }
+    try {
+      const result = await inTransaction(async (db) => {
+        const purchase = (await db.query(
+          "SELECT id FROM student_purchases WHERE school_id = $1 AND id = $2",
+          [req.schoolId, purchaseId]
+        )).rows[0];
+        if (!purchase) return { status: 404, body: { error: "Purchase not found" } };
+        const collections = [];
+        for (const line of req.body.lines) {
+          const purchaseLine = (await db.query(
+            `SELECT pl.*, COALESCE((
+               SELECT SUM(cr.quantity_collected)
+               FROM collection_records cr
+               WHERE cr.school_id = pl.school_id AND cr.purchase_line_id = pl.id
+             ), 0) AS collected_quantity
+             FROM student_purchase_lines pl
+             WHERE pl.school_id = $1 AND pl.purchase_id = $2 AND pl.id = $3
+             FOR UPDATE`,
+            [req.schoolId, purchaseId, line.purchase_line_id]
+          )).rows[0];
+          if (!purchaseLine) return { status: 404, body: { error: "Purchase line not found" } };
+          const requested = Number(line.quantity);
+          if (!Number.isFinite(requested) || requested <= 0 ||
+              Number(purchaseLine.collected_quantity) + requested > Number(purchaseLine.quantity)) {
+            return { status: 409, body: { error: "Collection quantity exceeds the purchase line" } };
+          }
+          const created = (await db.query(
+            `INSERT INTO collection_records
+               (school_id, purchase_id, purchase_line_id, inventory_item_id, inventory_item_variation_id,
+                quantity_collected, collected_by_staff_id, recipient_name, confirmation_method)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             RETURNING *`,
+            [req.schoolId, purchaseId, line.purchase_line_id, line.inventory_item_id,
+              line.inventory_item_variation_id || null, line.quantity, req.actor.staffId,
+              line.recipient_name || null, line.confirmation_method || "staff_confirmation"]
+          )).rows[0];
+          await db.query(
+            `INSERT INTO inventory_stock_movements
+               (school_id, inventory_item_id, inventory_item_variation_id, movement_type,
+                quantity, recorded_by_staff_id, purchase_collection_id)
+             VALUES ($1, $2, $3, 'issued', $4, $5, $6)`,
+            [req.schoolId, line.inventory_item_id, line.inventory_item_variation_id || null,
+              line.quantity, req.actor.staffId, created.id]
+          );
+          collections.push(created);
+        }
+        const remaining = (await db.query(
+          `SELECT EXISTS (
+             SELECT 1
+             FROM student_purchase_lines pl
+             LEFT JOIN collection_records cr
+               ON cr.school_id = pl.school_id AND cr.purchase_line_id = pl.id
+             WHERE pl.school_id = $1 AND pl.purchase_id = $2
+             GROUP BY pl.id
+             HAVING COALESCE(SUM(cr.quantity_collected), 0) < pl.quantity
+           ) AS remaining`,
+          [req.schoolId, purchaseId]
+        )).rows[0]?.remaining;
+        await db.query(
+          `UPDATE student_purchases SET status = $1, updated_at = NOW()
+           WHERE school_id = $2 AND id = $3`,
+          [remaining ? "partially_collected" : "fully_collected", req.schoolId, purchaseId]
+        );
+        return { status: 201, body: { collections } };
+      });
+      return res.status(result.status).json(result.body);
+    } catch (err) {
       return fail(res, err);
     }
   });

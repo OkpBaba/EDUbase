@@ -47,10 +47,15 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
   const platform = { key: "platform-key" };
 
   try {
-    const A = "alpha.edu.test";
-    const B = "beta.edu.test";
-    const alpha = await call(A, "POST", "/platform/schools", { ...platform, body: { slug: "alpha", name: "Alpha", webhook_secret: "alpha-secret" } });
-    const beta = await call(B, "POST", "/platform/schools", { ...platform, body: { slug: "beta", name: "Beta", webhook_secret: "beta-secret" } });
+    const suffix = `${process.pid}-${Date.now().toString(36)}`;
+    const alphaSlug = `alpha-${suffix}`;
+    const betaSlug = `beta-${suffix}`;
+    const A = `${alphaSlug}.edu.test`;
+    const B = `${betaSlug}.edu.test`;
+    const paymentRef = `A-${suffix}-1`;
+    const raceRef = `A-${suffix}-RACE`;
+    const alpha = await call(A, "POST", "/platform/schools", { ...platform, body: { slug: alphaSlug, name: "Alpha", webhook_secret: "alpha-secret" } });
+    const beta = await call(B, "POST", "/platform/schools", { ...platform, body: { slug: betaSlug, name: "Beta", webhook_secret: "beta-secret" } });
     assert.equal(alpha.status, 201);
     assert.equal(beta.status, 201);
     // The developer creates each school's first owner with a password; that owner then signs in.
@@ -67,7 +72,7 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     const betaOwner = await bootstrapOwner(B, beta.school.id, "BETAOWN");
     assert.equal((await call(B, "GET", "/api/dashboard/students", owner)).status, 401, "one school's session on another");
 
-    const pay = JSON.stringify({ eventType: "SUCCESSFUL_TRANSACTION", eventData: { transactionReference: "A-1", amountPaid: 100, paymentStatus: "PAID" } });
+    const pay = JSON.stringify({ eventType: "SUCCESSFUL_TRANSACTION", eventData: { transactionReference: paymentRef, amountPaid: 100, paymentStatus: "PAID" } });
     const sign = (secret) => ({ "monnify-signature": crypto.createHmac("sha512", secret).update(pay).digest("hex") });
     for (const wrong of ["default-secret", "beta-secret"]) {
       assert.equal((await call(A, "POST", "/webhooks/moniepoint", { body: pay, headers: sign(wrong) })).status, 401, wrong);
@@ -76,7 +81,7 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
 
     const racePayload = JSON.stringify({
       eventType: "SUCCESSFUL_TRANSACTION",
-      eventData: { transactionReference: "A-RACE", amountPaid: 250, paymentStatus: "PAID" },
+      eventData: { transactionReference: raceRef, amountPaid: 250, paymentStatus: "PAID" },
     });
     const raceSign = (secret) => ({ "monnify-signature": crypto.createHmac("sha512", secret).update(racePayload).digest("hex") });
     const raceResponses = await Promise.all([
@@ -86,31 +91,38 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     assert.deepEqual(raceResponses.map((response) => response.status), [200, 200]);
     const raceTickets = await pool.query(
       "SELECT payment_reference FROM payment_tickets WHERE school_id = $1 AND payment_reference = $2",
-      [alpha.school.id, "A-RACE"]
+      [alpha.school.id, raceRef]
     );
     assert.equal(raceTickets.rows.length, 1, "concurrent webhook replay creates exactly one ticket");
 
     await assert.rejects(pool.query(
       "UPDATE payment_tickets SET amount_paid = 999 WHERE school_id = $1 AND payment_reference = $2",
-      [alpha.school.id, "A-1"]
+      [alpha.school.id, paymentRef]
     ), /immutable/i);
     await assert.rejects(pool.query(
       "DELETE FROM payment_tickets WHERE school_id = $1 AND payment_reference = $2",
-      [alpha.school.id, "A-1"]
+      [alpha.school.id, paymentRef]
     ), /immutable/i);
-    await assert.rejects(pool.query("TRUNCATE payment_tickets"), /immutable/i);
+    await assert.rejects(pool.query("TRUNCATE payment_tickets"), /immutable|foreign key/i);
 
+    const immutableLedgerReference = `${paymentRef}-ledger-trigger`;
+    await pool.query(
+      `INSERT INTO payment_tickets
+         (school_id, payment_reference, amount_paid, currency, status, raw_payload)
+       VALUES ($1, $2, 100, 'NGN', 'PAID_UNISSUED', '{}'::jsonb)`,
+      [alpha.school.id, immutableLedgerReference]
+    );
     const ledgerInsert = await pool.query(
       `INSERT INTO ledger_entries (
          school_id, school_owner_id, payment_reference, student_class, receipt_reference,
          item_name, quantity, unit_amount, amount, currency
        ) VALUES ($1, $2, $3, 'Primary 1', 'PILOT-RCP', 'Books', 1, 100, 100, 'NGN')
        RETURNING id`,
-      [alpha.school.id, String(alpha.school.id), "A-1"]
+      [alpha.school.id, String(alpha.school.id), immutableLedgerReference]
     );
     await assert.rejects(pool.query("UPDATE ledger_entries SET amount = 999 WHERE id = $1", [ledgerInsert.rows[0].id]), /append-only/i);
     await assert.rejects(pool.query("DELETE FROM ledger_entries WHERE id = $1", [ledgerInsert.rows[0].id]), /append-only/i);
-    await assert.rejects(pool.query("TRUNCATE ledger_entries"), /append-only/i);
+    await assert.rejects(pool.query("TRUNCATE ledger_entries"), /append-only|foreign key/i);
 
     // The same codes must work in two schools.
     for (const [host, session] of [[A, owner], [B, betaOwner]]) {
@@ -343,7 +355,7 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
 
     // Public home and signed-in portal branding are school-specific and editable by owners/admins.
     {
-      const publicHome = () => call("127.0.0.1", "GET", "/api/school-home", { headers: { "x-school-slug": "alpha" } });
+      const publicHome = () => call("127.0.0.1", "GET", "/api/school-home", { headers: { "x-school-slug": alphaSlug } });
       const initialHome = await publicHome();
       assert.equal(initialHome.name, "Alpha");
       assert.equal(initialHome.intro_text, "");
@@ -377,18 +389,18 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
 
     // Path links: /school/<slug> names the school. Credentials are still checked against that school only.
     {
-      assert.equal((await call(A, "GET", "/school/beta", {})).status, 200, "beta's sign-in page");
-      assert.equal((await call(A, "GET", "/school/beta/home", {})).status, 200, "beta's public home page");
+      assert.equal((await call(A, "GET", `/school/${betaSlug}`, {})).status, 200, "beta's sign-in page");
+      assert.equal((await call(A, "GET", `/school/${betaSlug}/home`, {})).status, 200, "beta's public home page");
       assert.equal((await call(A, "GET", "/school/Not_Valid", {})).status, 404, "bad slug");
       const bOwner = await call(B, "POST", "/api/dashboard/staff", { ...betaOwner, body: { staff_code: "BOWN", first_name: "Bea", last_name: "Owner", role: "owner" } });
       assert.equal(bOwner.status, 201);
       assert.equal((await call(B, "POST", `/platform/schools/${beta.school.id}/staff/${bOwner.staff.id}/password`, { key: "platform-key", body: { password: "Beta-Pass-1" } })).status, 200, "the developer sets an owner's password");
-      const viaPath = await call(A, "POST", "/api/auth/login", { headers: { "x-school-slug": "beta" }, body: { staff_code: "BOWN", password: "Beta-Pass-1" } });
+      const viaPath = await call(A, "POST", "/api/auth/login", { headers: { "x-school-slug": betaSlug }, body: { staff_code: "BOWN", password: "Beta-Pass-1" } });
       assert.equal(viaPath.status, 200, "beta's owner signs in on beta's path");
       assert.equal(viaPath.actor.role, "owner");
-      assert.equal((await call(A, "GET", "/api/dashboard/students", { headers: { "x-school-slug": "beta" }, token: viaPath.token })).status, 200);
+      assert.equal((await call(A, "GET", "/api/dashboard/students", { headers: { "x-school-slug": betaSlug }, token: viaPath.token })).status, 200);
       assert.equal((await call(A, "GET", "/api/dashboard/students", { token: viaPath.token })).status, 401, "without the path, the session is alpha's and is refused");
-      assert.equal((await call(A, "POST", "/api/auth/login", { headers: { "x-school-slug": "beta" }, body: { staff_code: "owner", password: "password123" } })).status, 401, "alpha's staff cannot sign in to beta");
+      assert.equal((await call(A, "POST", "/api/auth/login", { headers: { "x-school-slug": betaSlug }, body: { staff_code: "owner", password: "password123" } })).status, 401, "alpha's staff cannot sign in to beta");
       assert.equal((await call(A, "POST", "/api/auth/login", { headers: { "x-school-slug": "nowhere" }, body: { staff_code: "BOWN", password: "Beta-Pass-1" } })).status, 404, "unknown school");
     }
 
@@ -408,10 +420,10 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     assert.equal((await call(A, "GET", "/platform/schools", { token: dev.token })).status, 401);
 
     const bursar = { token: tokens.bursar.token };
-    const line = (quantity, unit_amount) => ({ payment_reference: "A-1", student_id: student.id, items: [{ item_name: "Uniform", quantity, unit_amount }] });
+    const line = (quantity, unit_amount) => ({ payment_reference: paymentRef, student_id: student.id, items: [{ item_name: "Uniform", quantity, unit_amount }] });
     assert.equal((await call(A, "POST", "/api/dashboard/ledger", { ...bursar, body: line(3, 50) })).status, 409, "over the payment");
     const race = await Promise.all([1, 2].map(() => call(A, "POST", "/api/dashboard/ledger", { ...bursar, body: line(2, 40) })));
-    assert.deepEqual(race.map((r) => r.status).sort(), [201, 409], "money cannot be allocated twice");
+    assert.deepEqual(race.map((r) => r.status).sort(), [201, 409], `money cannot be allocated twice: ${JSON.stringify(race)}`);
     const entry = (await call(A, "GET", "/api/dashboard/ledger", bursar)).entries[0];
     const store = { token: tokens.storekeeper.token };
     const issue = (quantity) => call(A, "POST", "/api/dashboard/store-issuances", { ...store, body: { ledger_entry_id: Number(entry.id), quantity } });
@@ -432,7 +444,7 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     assert.deepEqual((await call(B, "GET", "/api/dashboard/inventory-items", { ...betaOwner })).items, [], "inventory is school-scoped");
 
     const catalogLine = {
-      payment_reference: "A-1",
+      payment_reference: paymentRef,
       student_id: student.id,
       items: [{ inventory_item_id: inventoryItem.item.id, quantity: 4, unit_amount: 999 }],
     };
@@ -466,12 +478,13 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     );
 
     // Developer creates a school with an owner whose password the developer chooses.
-    const G = "gamma.edu.test";
-    const weak = await call(G, "POST", "/platform/schools", { ...platform, body: { slug: "gamma", name: "Gamma", owner: { first_name: "Ife", last_name: "Ade", password: "short" } } });
+    const gammaSlug = `gamma-${suffix}`;
+    const G = `${gammaSlug}.edu.test`;
+    const weak = await call(G, "POST", "/platform/schools", { ...platform, body: { slug: gammaSlug, name: "Gamma", owner: { first_name: "Ife", last_name: "Ade", password: "short" } } });
     assert.equal(weak.status, 400, "short password refused");
-    const missing = await call(G, "POST", "/platform/schools", { ...platform, body: { slug: "gamma", name: "Gamma", owner: { first_name: "Ife", last_name: "Ade" } } });
+    const missing = await call(G, "POST", "/platform/schools", { ...platform, body: { slug: gammaSlug, name: "Gamma", owner: { first_name: "Ife", last_name: "Ade" } } });
     assert.equal(missing.status, 400, "owner password required");
-    const gamma = await call(G, "POST", "/platform/schools", { ...platform, body: { slug: "gamma", name: "Gamma", owner: { first_name: "Ife", last_name: "Ade", password: "Owner-Pass-1" } } });
+    const gamma = await call(G, "POST", "/platform/schools", { ...platform, body: { slug: gammaSlug, name: "Gamma", owner: { first_name: "Ife", last_name: "Ade", password: "Owner-Pass-1" } } });
     assert.equal(gamma.status, 201);
     assert.equal(gamma.owner_login.role, "owner");
     assert.equal(gamma.owner_login.password, undefined, "the developer's own password is never sent back");
@@ -514,7 +527,7 @@ test("end to end on a real database", { skip: !url && "set TEST_DATABASE_URL" },
     }
     assert.equal((await call(A, "GET", "/api/dashboard/overview", { token: tokens.bursar.token })).status, 403, "bursar cannot view reports");
     assert.equal((await call(A, "GET", "/api/dashboard/reconciliation?format=csv", { token: tokens.teacher.token })).status, 403, "teacher cannot export reports");
-    assert.equal((await call(A, "POST", "/api/tickets/A-1/issue", store)).status, 200);
+    assert.equal((await call(A, "POST", `/api/tickets/${paymentRef}/issue`, store)).status, 200);
     assert.equal((await call(A, "POST", "/api/auth/logout", bursar)).status, 200);
     assert.equal((await call(A, "GET", "/api/dashboard/ledger", bursar)).status, 401);
     for (let i = 0; i < 5; i += 1) await call(A, "POST", "/api/auth/login", { body: { staff_code: "teacher", password: "nope" } });

@@ -27,7 +27,7 @@ const ALL_PAGES = "all";
 const SUB_PAGES = {
   students: { list: "Student profiles", add: "Add student" },
   classes: { add: "Add classes", list: "School classes" },
-  inventory: { add: "Add item", stock: "Stock" },
+  inventory: { add: "Add item", stock: "Stock", receipts: "Stock receipts", adjustments: "Stock adjustments", purchases: "Purchases", collections: "Collections" },
   staff: { list: "Staff profiles", add: "Add staff" },
   academics: { setup: "Setup", assessments: "Assessments", grading: "Grading", enrolment: "Enrolment", evaluations: "Evaluations" },
   ledger: { purpose: "Payment purpose", store: "Ledger & store" },

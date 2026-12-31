@@ -42,6 +42,13 @@ const RULES = [
   ["GET", /^\/dashboard\/ledger$/, ["bursar", "storekeeper"]],
   ["POST", /^\/dashboard\/ledger$/, ["bursar"]],
   ["GET", /^\/dashboard\/inventory-items$/, ["bursar"]],
+  ["GET", /^\/dashboard\/purchases$/, ["bursar", "storekeeper"]],
+  ["GET", /^\/dashboard\/purchases\/\d+\/lines$/, ["bursar", "storekeeper"]],
+  ["POST", /^\/dashboard\/purchases$/, ["bursar"]],
+  ["POST", /^\/dashboard\/purchases\/\d+\/allocations$/, ["bursar"]],
+  ["POST", /^\/dashboard\/purchases\/\d+\/reservations$/, ["bursar", "storekeeper"]],
+  ["POST", /^\/dashboard\/purchases\/\d+\/reservations\/\d+\/release$/, ["bursar", "storekeeper"]],
+  ["POST", /^\/dashboard\/purchases\/\d+\/collections$/, ["storekeeper"]],
   ["POST", /^\/dashboard\/store-issuances$/, ["storekeeper"]],
   ["GET", /^\/dashboard\/(students|classes)$/, ALL],
   ["GET", /^\/dashboard\/students\/\d+$/, ["bursar"]],
@@ -187,6 +194,69 @@ function createAuth({ pool, requirePlatformAdminKey }) {
     }
   }
 
+  async function parentLogin(req, res) {
+    const code = String(req.body?.login_code || "").trim();
+    const password = String(req.body?.password || "");
+    if (!code || !password || password.length > 200) {
+      return res.status(400).json({ error: "Login code and password are required" });
+    }
+    try {
+      const { rows } = await pool.query(
+        `SELECT id, login_code, first_name, last_name, password_hash
+         FROM parent_accounts
+         WHERE school_id = $1 AND lower(login_code) = lower($2) AND status = 'active'
+         LIMIT 1`,
+        [req.schoolId, code]
+      );
+      if (!(await checkPassword(password, rows[0]?.password_hash))) {
+        return res.status(401).json({ error: "Wrong login code or password" });
+      }
+      const token = crypto.randomBytes(32).toString("hex");
+      await pool.query(
+        `INSERT INTO parent_sessions (token_hash, school_id, parent_id, expires_at)
+         VALUES ($1, $2, $3, NOW() + INTERVAL '${SESSION_HOURS} hours')`,
+        [sha256(token), req.schoolId, rows[0].id]
+      );
+      return res.json({
+        token,
+        area: "parent",
+        actor: {
+          role: "parent",
+          parentId: rows[0].id,
+          name: `${rows[0].first_name} ${rows[0].last_name}`,
+        },
+      });
+    } catch (err) {
+      console.error("Parent login failed", { code: err.code || "unknown" });
+      return res.status(500).json({ error: "Unable to sign in" });
+    }
+  }
+
+  async function requireParent(req, res, next) {
+    const token = req.header("x-session-token");
+    if (!token) return res.status(401).json({ error: "Sign in to continue." });
+    try {
+      const { rows } = await pool.query(
+        `SELECT ps.parent_id, p.first_name, p.last_name
+         FROM parent_sessions ps
+         JOIN parent_accounts p ON p.id = ps.parent_id AND p.school_id = ps.school_id
+         WHERE ps.token_hash = $1 AND ps.school_id = $2
+           AND ps.expires_at > NOW() AND p.status = 'active'`,
+        [sha256(token), req.schoolId]
+      );
+      if (!rows.length) return res.status(401).json({ error: "Your session has ended. Sign in again." });
+      req.parentActor = {
+        role: "parent",
+        parentId: rows[0].parent_id,
+        name: `${rows[0].first_name} ${rows[0].last_name}`,
+      };
+      return next();
+    } catch (err) {
+      console.error("Parent session check failed", { code: err.code || "unknown" });
+      return res.status(500).json({ error: "Unable to check session" });
+    }
+  }
+
   async function logout(req, res) {
     const token = req.header("x-session-token");
     try {
@@ -259,7 +329,7 @@ function createAuth({ pool, requirePlatformAdminKey }) {
     }
   }
 
-  return { requireAuth, requirePlatform, login, logout, setPassword, changeOwnPassword, allowKeyAttempt, platformLogin };
+  return { requireAuth, requirePlatform, login, parentLogin, requireParent, logout, setPassword, changeOwnPassword, allowKeyAttempt, platformLogin };
 }
 
 module.exports = { createAuth, roleAllows, hashPassword, checkPassword, LOGIN_CODE, validNewPassword, sha256 };

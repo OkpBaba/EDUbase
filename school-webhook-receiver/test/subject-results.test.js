@@ -38,9 +38,11 @@ test("class-and-subject results flow", { skip: !url && "set TEST_DATABASE_URL" }
     req.end(raw);
   });
 
-  const H = "kappa.edu.test";
+  const suffix = `${process.pid}-${Date.now().toString(36)}`;
+  const schoolSlug = `kappa-${suffix}`;
+  const H = `${schoolSlug}.edu.test`;
   try {
-    const school = await call(H, "POST", "/platform/schools", { key: "platform-key", body: { slug: "kappa", name: "Kappa", webhook_secret: "kappa-secret" } });
+    const school = await call(H, "POST", "/platform/schools", { key: "platform-key", body: { slug: schoolSlug, name: "Kappa", webhook_secret: "kappa-secret" } });
     assert.equal(school.status, 201, JSON.stringify(school));
     // The developer creates the first owner with a password, and the owner signs in.
     const ownerStaff = await call(H, "POST", `/platform/schools/${school.school.id}/staff`, { key: "platform-key", body: { staff_code: "KAPPAOWN", first_name: "Kappa", last_name: "Owner", role: "owner", password: "Owner-Pass-1" } });
@@ -61,6 +63,7 @@ test("class-and-subject results flow", { skip: !url && "set TEST_DATABASE_URL" }
     const cls = (await call(H, "POST", "/api/dashboard/classes", { ...owner, body: { name: "Basic 1", level: "Primary" } })).class;
     const other = (await call(H, "POST", "/api/dashboard/classes", { ...owner, body: { name: "Basic 2", level: "Primary" } })).class;
     const maths = (await call(H, "POST", "/api/dashboard/subjects", { ...owner, body: { name: "Maths", code: "SRM" } })).subject;
+    assert.equal((await call(H, "POST", `/api/classes/${cls.id}/subjects`, { ...owner, body: { subject_ids: [maths.id] } })).status, 200);
     const term = (await call(H, "POST", "/api/dashboard/sessions", { ...owner, body: { session_name: "2026/2027", term: "First Term", is_current: true } })).session;
     const student = async (number, classId) => (await call(H, "POST", "/api/dashboard/students", { ...owner, body: { admission_number: number, first_name: "Pupil", last_name: number, current_class_id: classId } })).student;
     const s1 = await student("SR1", cls.id);
@@ -94,7 +97,7 @@ test("class-and-subject results flow", { skip: !url && "set TEST_DATABASE_URL" }
     const roster = `/api/dashboard/subject-results?session_id=${term.id}&class_id=${cls.id}&subject_id=${maths.id}`;
     const listed = await call(H, "GET", roster, t);
     assert.equal(listed.status, 200);
-    assert.deepEqual(listed.students.map((row) => row.student_id), [s1.id, s2.id], "only enrolled pupils are listed");
+    assert.deepEqual(listed.students.map((row) => row.student_id), [s1.id, s2.id, s3.id], "class-assigned subjects inherit to every pupil in the class");
     assert.equal(listed.score_ratio.ca1, 20);
     assert.equal(listed.comments.length, 3);
 
@@ -104,7 +107,7 @@ test("class-and-subject results flow", { skip: !url && "set TEST_DATABASE_URL" }
     const partial = await call(H, "POST", save, { ...t, body: { ...base, rows: [{ student_id: s1.id, ca1: 18, ca2: 17 }] } });
     assert.equal(partial.status, 200, "CA1 and CA2 can be saved before the exam");
     assert.equal(partial.saved[0].total, null, "no total until all three are recorded");
-    assert.equal((await call(H, "POST", save, { ...t, body: { ...base, rows: [{ student_id: s3.id, ca1: 10, ca2: 10, exam: 30 }] } })).status, 400, "not enrolled");
+    assert.equal((await call(H, "POST", save, { ...t, body: { ...base, rows: [{ student_id: s3.id, ca1: 10, ca2: 10, exam: 30 }] } })).status, 200, "class-assigned subjects inherit to every pupil");
     const ok = await call(H, "POST", save, { ...t, body: { ...base, rows: [
       { student_id: s1.id, ca1: 18, ca2: 17, exam: 55, comment: "" },
       { student_id: s2.id, ca1: 10, ca2: 12, exam: 30, comment: "Edited by teacher" },

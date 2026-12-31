@@ -36,10 +36,12 @@ test("passwords and login codes", { skip: !url && "set TEST_DATABASE_URL" }, asy
     req.end(raw);
   });
 
-  const H = "omega.edu.test";
+  const suffix = `${process.pid}-${Date.now().toString(36)}`;
+  const schoolSlug = `omega-${suffix}`;
+  const H = `${schoolSlug}.edu.test`;
   const dev = { key: "platform-key" };
   try {
-    const school = await call(H, "POST", "/platform/schools", { ...dev, body: { slug: "omega", name: "Omega", webhook_secret: "omega-secret" } });
+    const school = await call(H, "POST", "/platform/schools", { ...dev, body: { slug: schoolSlug, name: "Omega", webhook_secret: "omega-secret" } });
     assert.equal(school.status, 201);
     assert.ok(!school.owner_login, "no generated owner password is returned");
     const id = school.school.id;

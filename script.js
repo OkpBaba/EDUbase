@@ -960,6 +960,15 @@ async function loadInventoryItems() {
   const data = await profileFetch("/api/dashboard/inventory-items");
   inventoryItems = data.items || [];
 
+  const classSelect = document.getElementById("inventoryApplicableClass");
+  if (classSelect) {
+    const classes = await profileFetch("/api/dashboard/classes");
+    classSelect.replaceChildren(new Option("All classes", ""));
+    for (const schoolClass of classes.classes || []) {
+      classSelect.add(new Option(classLabel(schoolClass), String(schoolClass.id)));
+    }
+  }
+
   const select = document.getElementById("ledgerInventoryItem");
   const previousItem = select.value;
   select.replaceChildren(new Option("Other fee / custom item", ""));
@@ -977,13 +986,14 @@ async function loadInventoryItems() {
     ? inventoryItems.map((item) => `<tr>
         <td>${escapeHtml(item.name)}</td>
         <td>${escapeHtml(formatMoney(item.unit_price))}</td>
-        <td>${escapeHtml(Number(item.quantity_on_hand))}</td>
+        <td>${escapeHtml(Number(item.quantity_on_hand))}${Number(item.quantity_on_hand) <= Number(item.low_stock_threshold) ? ' <span class="badge badge-no-login">LOW</span>' : ""}</td>
+        <td>${escapeHtml(item.category || "—")}<br><small>${escapeHtml(item.stock_code || "")}</small></td>
         <td><form class="restock-form" data-restock-item="${escapeHtml(item.id)}">
           <input name="quantity" type="number" min="0.001" step="0.001" required aria-label="Quantity to add for ${escapeHtml(item.name)}" />
           <button type="submit" class="secondary small">Add stock</button>
         </form></td>
       </tr>`).join("")
-    : `<tr><td colspan="4" class="muted">No inventory items have been added yet.</td></tr>`;
+    : `<tr><td colspan="5" class="muted">No inventory items have been added yet.</td></tr>`;
 
   tbody.querySelectorAll("form[data-restock-item]").forEach((form) => {
     form.addEventListener("submit", async (event) => {
@@ -1140,6 +1150,8 @@ document.getElementById("inventoryItemForm").addEventListener("submit", async (e
   button.disabled = true;
   try {
     const body = Object.fromEntries(new FormData(form).entries());
+    body.applicable_class_id = body.applicable_class_id ? Number(body.applicable_class_id) : null;
+    body.low_stock_threshold = body.low_stock_threshold === "" ? 0 : Number(body.low_stock_threshold);
     const result = await profileFetch("/api/dashboard/inventory-items", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

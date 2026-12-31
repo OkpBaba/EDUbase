@@ -284,6 +284,17 @@
           <label>Item name<input name="name" maxlength="120" required /></label>
           <label>Unit price<input name="unit_price" type="number" min="0" step="0.01" required /></label>
           <label>Opening quantity<input name="opening_quantity" type="number" min="0" step="0.001" value="0" required /></label>
+          <label>Category<input name="category" maxlength="80" /></label>
+          <label>Stock code<input name="stock_code" maxlength="80" /></label>
+          <label>Description<textarea name="description" rows="2" maxlength="500"></textarea></label>
+          <label>Status<select name="status"><option value="active">Active</option><option value="inactive">Inactive</option><option value="discontinued">Discontinued</option></select></label>
+          <label>Applicable level<input name="applicable_level" maxlength="80" /></label>
+          <label>Applicable class<select name="applicable_class_id" id="inventoryApplicableClass"><option value="">All classes</option></select></label>
+          <label>Book level<input name="book_level" maxlength="80" /></label>
+          <label>Book subject<input name="book_subject" maxlength="80" /></label>
+          <label>Edition<input name="edition" maxlength="80" /></label>
+          <label>Term<input name="term" maxlength="80" /></label>
+          <label>Low-stock threshold<input name="low_stock_threshold" type="number" min="0" step="0.001" value="0" /></label>
           <div class="form-actions"><button type="submit">Add inventory item</button></div>
         </form>
         <p id="inventoryMessage" class="profile-message" aria-live="polite"></p>
@@ -291,9 +302,52 @@
       <section class="panel" data-page="stock">
         <h2>Inventory stock</h2>
         <div class="table-wrap"><table>
-          <thead><tr><th>Item</th><th>Unit price</th><th>Available</th><th>Restock</th></tr></thead>
-          <tbody id="inventoryItemsBody"><tr><td colspan="4" class="muted">Load inventory items to view stock.</td></tr></tbody>
+          <thead><tr><th>Item</th><th>Unit price</th><th>Available</th><th>Category / code</th><th>Restock</th></tr></thead>
+          <tbody id="inventoryItemsBody"><tr><td colspan="5" class="muted">Load inventory items to view stock.</td></tr></tbody>
         </table></div>
+      </section>
+      <section class="panel" data-page="receipts">
+        <h2>Stock receipts</h2>
+        <form id="inventoryReceiptForm" class="profile-form">
+          <label>Supplier / source<input name="supplier_source" required /></label>
+          <label>Delivery reference<input name="delivery_reference" /></label>
+          <label>Received date<input name="received_at" type="date" required /></label>
+          <label>Notes<textarea name="notes" rows="2"></textarea></label>
+          <label>Receipt lines (JSON)<textarea name="lines" rows="4" required placeholder='[{"inventory_item_id":1,"quantity":10,"unit_cost":500}]'></textarea></label>
+          <div class="form-actions"><button type="submit">Record receipt</button></div>
+        </form>
+        <p id="inventoryReceiptMessage" class="profile-message"></p>
+        <div class="table-wrap"><table><thead><tr><th>Supplier</th><th>Date</th><th>Status</th><th>Action</th></tr></thead><tbody id="inventoryReceiptsBody"></tbody></table></div>
+      </section>
+      <section class="panel" data-page="adjustments">
+        <h2>Stock adjustments</h2>
+        <form id="inventoryAdjustmentForm" class="profile-form">
+          <label>Inventory item<select id="adjustmentInventoryItem" name="inventory_item_id" required></select></label>
+          <label>Type<select name="adjustment_type" required><option value="damaged">Damaged</option><option value="missing">Missing</option><option value="returned">Returned</option><option value="miscounted">Miscounted</option></select></label>
+          <label>Quantity<input name="quantity" type="number" min="0.001" step="0.001" required /></label>
+          <label>Reason<textarea name="reason" rows="2" required></textarea></label>
+          <div class="form-actions"><button type="submit">Record adjustment</button></div>
+        </form>
+        <p id="inventoryAdjustmentMessage" class="profile-message"></p>
+      </section>
+      <section class="panel" data-page="purchases">
+        <h2>Student purchases</h2>
+        <form id="purchaseForm" class="profile-form">
+          <label>Student<select id="purchaseStudent" name="student_id" required></select></label>
+          <label>Purchase lines (JSON)<textarea name="lines" rows="4" required placeholder='[{"inventory_item_id":1,"item_name":"Uniform","quantity":1,"unit_price":5000}]'></textarea></label>
+          <div class="form-actions"><button type="submit">Create purchase</button></div>
+        </form>
+        <p id="purchaseMessage" class="profile-message"></p>
+        <div class="table-wrap"><table><thead><tr><th>Reference</th><th>Student</th><th>Status</th><th>Total</th></tr></thead><tbody id="purchasesBody"></tbody></table></div>
+      </section>
+      <section class="panel" data-page="collections">
+        <h2>Awaiting collection</h2>
+        <form id="collectionForm" class="profile-form">
+          <label>Purchase ID<input name="purchase_id" type="number" min="1" required /></label>
+          <label>Collection lines (JSON)<textarea name="lines" rows="4" required placeholder='[{"purchase_line_id":1,"inventory_item_id":1,"quantity":1,"recipient_name":"Parent","confirmation_method":"staff_confirmation"}]'></textarea></label>
+          <div class="form-actions"><button type="submit">Record collection</button></div>
+        </form>
+        <p id="collectionMessage" class="profile-message"></p>
       </section>
     </section>
 
