@@ -8,6 +8,7 @@ const { createAuth } = require("./auth");
 const teaching = require("./teaching");
 const { registerSchoolRoutes } = require("./schools");
 const { registerLedgerRoutes } = require("./ledger");
+const { registerRecordsRoutes } = require("./records");
 const { sslFor } = require("./db-ssl");
 const grading = require("./grading");
 const scoring = require("./results");
@@ -752,6 +753,7 @@ app.post("/api/dashboard/staff/:id/password", auth.setPassword);
 // Each signed-in person changes their own password and login code.
 app.post("/api/dashboard/account/password", auth.changeOwnPassword);
 registerLedgerRoutes(app, { pool });
+registerRecordsRoutes(app, { pool });
 
 async function uploadProfilePhoto(req, res, table) {
   if (!["owner", "admin"].includes(req.actor.role)) {
@@ -790,7 +792,7 @@ app.post("/api/students/:id/photo", resolveSchoolTenant, auth.requireAuth, (req,
 app.post("/api/staff/:id/photo", resolveSchoolTenant, auth.requireAuth, (req, res) =>
   uploadProfilePhoto(req, res, "staff"));
 
-const STAFF_ROLES = new Set(["owner", "admin", "bursar", "storekeeper", "teacher"]);
+const STAFF_ROLES = new Set(["owner", "admin", "bursar", "storekeeper", "teacher", "receptionist", "secretary"]);
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function isObjectBody(body) {

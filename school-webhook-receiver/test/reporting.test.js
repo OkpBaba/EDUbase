@@ -161,7 +161,8 @@ test("admin reporting routes aggregate filtered data and expose reconciliation f
     assert.equal(overview.students.active, 3);
     assert.equal(overview.students.by_class[1].name, "Unassigned");
     assert.equal(overview.staff.total, 4);
-    assert.equal(overview.staff.by_role.length, 5);
+    // Every staff role is listed, including empty ones: owner, admin, bursar, storekeeper, teacher, receptionist, secretary.
+    assert.equal(overview.staff.by_role.length, 7);
     assert.equal(overview.staff.by_role.find((row) => row.role === "admin").total, 0);
     assert.equal(overview.payments.ticket_count, 3);
     assert.equal(overview.payments.total_amount_by_currency[0].amount, "150.00");

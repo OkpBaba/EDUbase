@@ -65,6 +65,14 @@ const RULES = [
   ["GET", /^\/dashboard\/class-broadsheet$/, ["teacher"]],
   ["POST", /^\/dashboard\/(subject-results|attendance)$/, ["teacher"]],
   ["POST", /^\/dashboard\/account\/password$/, ALL],
+  // Business records. Front-desk staff enter entries and see only their own day; bursars see everything.
+  ["GET", /^\/dashboard\/records\/(terms|my-day)$/, ["receptionist", "secretary", "bursar"]],
+  ["POST", /^\/dashboard\/records\/documents$/, ["receptionist", "secretary", "bursar"]],
+  ["GET", /^\/dashboard\/records\/items$/, ["receptionist", "secretary", "bursar", "storekeeper"]],
+  ["GET", /^\/dashboard\/records\/(documents(\/\d+)?|flags|summary)$/, ["bursar"]],
+  ["POST", /^\/dashboard\/records\/documents\/\d+\/reversals$/, ["bursar"]],
+  ["GET", /^\/dashboard\/records\/stock$/, ["storekeeper", "bursar"]],
+  ["POST", /^\/dashboard\/records\/(stock-in|stock-counts)$/, ["storekeeper", "bursar"]],
 ];
 
 function roleAllows(role, method, path) {

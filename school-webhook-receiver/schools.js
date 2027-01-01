@@ -5,8 +5,8 @@ const SLUG = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const COLUMNS = `id, slug, name, status, created_at,
   (webhook_secret IS NOT NULL AND webhook_secret <> '') AS has_webhook_secret`;
 
-const ROLES = ["owner", "admin", "bursar", "storekeeper", "teacher"];
-const PREFIX = { owner: "OWN", admin: "ADM", bursar: "BUR", storekeeper: "STR", teacher: "TCH" };
+const ROLES = ["owner", "admin", "bursar", "storekeeper", "teacher", "receptionist", "secretary"];
+const PREFIX = { owner: "OWN", admin: "ADM", bursar: "BUR", storekeeper: "STR", teacher: "TCH", receptionist: "REC", secretary: "SEC" };
 
 // Passwords are chosen by the developer or owner. They are checked here, then stored scrambled.
 const validPassword = (value) => typeof value === "string" && value.length >= 8 && value.length <= 200;
