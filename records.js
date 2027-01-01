@@ -27,6 +27,17 @@ function recordsWhen(iso) {
   return iso ? new Date(iso).toLocaleString("en-NG", { timeZone: "Africa/Lagos" }) : "";
 }
 
+// Late entries are shaded red. The later the entry, measured from payment to logging, the thicker and stronger the red.
+// It starts at 24 hours and reaches full strength at seven days.
+function recordsLateStyle(d) {
+  if (!d.late) return "";
+  const hours = (new Date(d.entered_at) - new Date(d.paid_at)) / 3600000;
+  const extra = Math.min(1, Math.max(0, (hours - 24) / (24 * 6)));
+  const width = 2 + Math.round(extra * 8);
+  const alpha = (0.15 + extra * 0.45).toFixed(2);
+  return ` class="record-late" style="--late-width: ${width}px; --late-alpha: ${alpha}"`;
+}
+
 function recordsMethodLabel(code) {
   const found = RECORDS_METHODS.find(([value]) => value === code);
   return found ? found[1] : code;
@@ -129,7 +140,7 @@ function recordsFlagsHtml() {
 function recordsStockHtml() {
   return `<section class="records-panel" aria-labelledby="recordsStockTitle">
     <h3 id="recordsStockTitle">Stock in the shop</h3>
-    <div class="table-wrap"><table><thead><tr><th>Item</th><th>Size or colour</th><th>On hand</th></tr></thead>
+    <div class="table-wrap"><table><thead><tr><th>Item</th><th>Size or colour</th><th>On hand</th><th>Sold before stock was recorded</th></tr></thead>
       <tbody id="recStockBody"></tbody></table></div>
     <div class="record-grid">
       <form id="recStockInForm" data-no-save novalidate>
@@ -286,7 +297,7 @@ async function recordsRefreshMyDay() {
   }
   recordsEl("recMyDayTotals").textContent =
     `Money in ${recordsMoney(data.totals.money_in)} · Money out ${recordsMoney(data.totals.money_out)} · ${data.totals.entries} entries`;
-  body.innerHTML = data.entries.length ? data.entries.map((e) => `<tr>
+  body.innerHTML = data.entries.length ? data.entries.map((e) => `<tr${recordsLateStyle(e)}>
       <td>${escapeHtml(RECORDS_DOC_LABELS[e.doc_type])} ${escapeHtml(e.doc_number)}</td>
       <td>${escapeHtml(e.doc_type)}</td>
       <td>${escapeHtml(e.party_name)}</td>
@@ -337,7 +348,7 @@ async function recordsRefreshBooks() {
         <td>${escapeHtml(r.count)}</td><td>${recordsMoney(r.net)}</td></tr>`).join("") || '<tr><td colspan="4" class="muted">No expenses this term.</td></tr>'}
     </tbody></table></div>`;
 
-  recordsEl("recDocsBody").innerHTML = docs.documents.map((d) => `<tr>
+  recordsEl("recDocsBody").innerHTML = docs.documents.map((d) => `<tr${recordsLateStyle(d)}>
       <td>${escapeHtml(RECORDS_DOC_LABELS[d.doc_type])}</td>
       <td>${escapeHtml(d.doc_number)}</td>
       <td>${escapeHtml(d.party_name)}</td>
@@ -357,7 +368,7 @@ async function recordsRefreshFlags() {
     body.innerHTML = `<tr><td colspan="8" class="muted">${escapeHtml(data.error || "Could not load flags")}</td></tr>`;
     return;
   }
-  body.innerHTML = data.flagged.map((d) => `<tr>
+  body.innerHTML = data.flagged.map((d) => `<tr${recordsLateStyle(d)}>
       <td>${escapeHtml(RECORDS_DOC_LABELS[d.doc_type])}</td>
       <td>${escapeHtml(d.doc_number)}</td>
       <td>${escapeHtml(d.party_name)}</td>
@@ -374,14 +385,15 @@ async function recordsRefreshStock() {
   const data = await response.json().catch(() => ({}));
   const body = recordsEl("recStockBody");
   if (!response.ok) {
-    body.innerHTML = `<tr><td colspan="3" class="muted">${escapeHtml(data.error || "Could not load stock")}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="4" class="muted">${escapeHtml(data.error || "Could not load stock")}</td></tr>`;
     return;
   }
   body.innerHTML = data.stock.map((s) => `<tr>
       <td>${escapeHtml(s.item_name)}</td>
       <td>${escapeHtml(s.variation_value ? `${s.variation_type}: ${s.variation_value}` : "")}</td>
-      <td>${escapeHtml(s.quantity_on_hand)}${Number(s.quantity_on_hand) < 0 ? " (check a count)" : ""}</td>
-    </tr>`).join("") || '<tr><td colspan="3" class="muted">No stock movements yet.</td></tr>';
+      <td>${escapeHtml(s.quantity_on_hand)}</td>
+      <td>${Number(s.sold_before_stock) > 0 ? escapeHtml(s.sold_before_stock) : ""}</td>
+    </tr>`).join("") || '<tr><td colspan="4" class="muted">No stock movements yet.</td></tr>';
 }
 
 async function recordsReverse(id) {

@@ -192,20 +192,24 @@ test("records: entry, late flag, books, stock, counts, reversals and immutabilit
     assert.equal(flags.flagged.length, 1);
     assert.equal(flags.flagged[0].entered_by_name, "Sam Secretary");
 
-    // Stock: the scenario sold two books and one pair of shoes.
+    // Stock: the scenario sold two books and one pair of shoes before any stock was recorded. On hand never goes
+    // below zero; the shortfall is shown separately.
     let stock = (await call(H, "GET", "/api/dashboard/records/stock", { token: store })).stock;
-    assert.equal(Number(stock.find((s) => s.item_name === "Mathematics Book").quantity_on_hand), -3);
-    assert.equal(Number(stock.find((s) => s.item_name === "School Shoes").quantity_on_hand), -1);
+    const books = stock.find((s) => s.item_name === "Mathematics Book");
+    assert.equal(Number(books.quantity_on_hand), 0);
+    assert.equal(Number(books.sold_before_stock), 3);
+    assert.equal(Number(stock.find((s) => s.item_name === "School Shoes").sold_before_stock), 1);
 
     assert.equal((await call(H, "POST", "/api/dashboard/records/stock-in", { token: store, body: {
       inventory_item_id: book, quantity: "10" } })).status, 201);
     const count = await call(H, "POST", "/api/dashboard/records/stock-counts", { token: store, body: {
       inventory_item_id: book, counted_quantity: "5" } });
     assert.equal(count.status, 201);
-    assert.equal(count.count.system_quantity, "7.000", "books on hand before the count");
+    assert.equal(count.count.system_quantity, "7.000", "books on the books before the count, after the 10 received");
     assert.equal(count.count.difference, "-2.000");
     stock = (await call(H, "GET", "/api/dashboard/records/stock", { token: store })).stock;
     assert.equal(Number(stock.find((s) => s.item_name === "Mathematics Book").quantity_on_hand), 5, "count adjustment applied");
+    assert.equal(Number(stock.find((s) => s.item_name === "Mathematics Book").sold_before_stock), 0, "received stock covers the sales");
 
     // Reversal: a mistaken receipt comes off the books and its items return to stock.
     const bookBefore = (await call(H, "GET", "/api/dashboard/records/summary", { token: bursar })).totals;

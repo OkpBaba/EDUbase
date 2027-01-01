@@ -890,3 +890,6 @@ body[data-role="storekeeper"] [data-resend-receipt] { display: none; }
   .record-line { grid-template-columns: 1fr 1fr; }
   .record-line .record-amount { text-align: left; }
 }
+/* Late entries: red, thicker and stronger the later they were logged (set per row by records.js) */
+.record-late td { background: rgba(220, 38, 38, calc(var(--late-alpha, 0.2) * 0.4)); }
+.record-late td:first-child { box-shadow: inset var(--late-width, 2px) 0 0 rgba(220, 38, 38, 0.95); }

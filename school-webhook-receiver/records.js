@@ -336,7 +336,7 @@ function registerRecordsRoutes(app, { pool }) {
     try {
       const { rows } = await pool.query(
         `SELECT d.id, d.doc_type, d.doc_number, d.party_name, d.total::text AS total, d.paid_at, d.entered_at,
-                d.entered_by_name, d.term_id,
+                d.late, d.entered_by_name, d.term_id,
                 EXISTS (SELECT 1 FROM records_reversals r WHERE r.document_id = d.id) AS reversed
          FROM records_documents d
          WHERE d.school_id = $1 AND d.late
@@ -464,13 +464,15 @@ function registerRecordsRoutes(app, { pool }) {
 
   // ---- Stock (storekeeper and bursar) ----
 
-  // Stock on hand is the running sum of the stock entries, so late entries are reflected as soon as they are saved.
+  // Stock on hand is the running sum of the stock entries. It is never shown below zero: a late entry can sell
+  // items before their stock was recorded, and that shortfall is shown separately as "sold before stock was recorded".
   app.get(`${base}/stock`, async (req, res) => {
     try {
       const { rows } = await pool.query(
         `SELECT e.inventory_item_id, i.name AS item_name, e.inventory_item_variation_id,
            v.variation_type, v.variation_value,
-           SUM(CASE WHEN e.direction = 'in' THEN e.quantity ELSE -e.quantity END)::text AS quantity_on_hand
+           GREATEST(SUM(CASE WHEN e.direction = 'in' THEN e.quantity ELSE -e.quantity END), 0)::text AS quantity_on_hand,
+           ABS(LEAST(SUM(CASE WHEN e.direction = 'in' THEN e.quantity ELSE -e.quantity END), 0))::text AS sold_before_stock
          FROM records_stock_entries e
          JOIN inventory_items i ON i.school_id = e.school_id AND i.id = e.inventory_item_id
          LEFT JOIN inventory_item_variations v ON v.school_id = e.school_id AND v.id = e.inventory_item_variation_id
