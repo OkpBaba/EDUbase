@@ -873,3 +873,20 @@ body[data-role="storekeeper"] [data-resend-receipt] { display: none; }
 .subnav-tab:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 [data-page].page-hidden { display: none !important; }
 .broadsheet-table th:not(:first-child), .broadsheet-table td:not(:first-child) { text-align: center; white-space: nowrap; }
+
+/* Business records */
+.records-panel { margin-bottom: 28px; }
+.record-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.records-panel label { display: grid; gap: 6px; font-size: var(--fs-sm); }
+.record-lines { display: grid; gap: 8px; margin-bottom: 10px; }
+.record-line { display: grid; grid-template-columns: minmax(150px, 1.3fr) minmax(120px, 1fr) minmax(140px, 1.4fr) 90px 120px 110px auto; gap: 8px; align-items: center; }
+.record-line select, .record-line input { min-width: 0; }
+.record-amount { text-align: right; white-space: nowrap; }
+.record-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0; flex-wrap: wrap; }
+.record-total, .record-totals { margin: 8px 0; color: var(--muted); }
+.record-message { min-height: 1.4em; color: var(--muted); }
+.records-panel h4 { margin: 18px 0 8px; }
+@media (max-width: 720px) {
+  .record-line { grid-template-columns: 1fr 1fr; }
+  .record-line .record-amount { text-align: left; }
+}

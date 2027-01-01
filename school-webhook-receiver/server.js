@@ -3446,6 +3446,7 @@ for (const [route, file] of [
   ["/action-bar.js", "action-bar.js"],
   ["/results-entry.js", "results-entry.js"],
   ["/account.js", "account.js"],
+  ["/records.js", "records.js"],
   ["/result-print.js", "result-print.js"],
 ]) {
   app.get(route, (req, res) => res.sendFile(path.join(FRONTEND_DIR, file)));

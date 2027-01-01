@@ -24,8 +24,10 @@ function goToSignIn() {
 
 // The server enforces permissions; this only hides what a role cannot use.
 const ROLE_TABS = {
-  bursar: ["paymentsView", "studentsView", "ledgerView", "accountView"],
-  storekeeper: ["paymentsView", "ledgerView", "accountView"],
+  bursar: ["paymentsView", "studentsView", "ledgerView", "recordsView", "accountView"],
+  storekeeper: ["paymentsView", "ledgerView", "recordsView", "accountView"],
+  receptionist: ["recordsView", "accountView"],
+  secretary: ["recordsView", "accountView"],
   teacher: ["academicsView", "accountView"],
 };
 
@@ -168,6 +170,8 @@ async function loadSection(viewId, teacherPage) {
     await loadStaff();
   } else if (viewId === "ledgerView") {
     await loadLedger();
+  } else if (viewId === "recordsView") {
+    await loadRecords();
   } else if (viewId === "academicsView") {
     await loadAcademics();
   } else if (viewId === "reportsView") {

@@ -70,6 +70,10 @@
             <span class="menu-item-icon" aria-hidden="true">LED</span>
             <span class="menu-item-copy"><span>Ledger &amp; Store</span><small>Manage ledger lines and store issues</small></span>
           </button>
+          <button id="recordsMenuItem" type="button" class="dashboard-tab" role="tab" aria-selected="false" aria-controls="recordsView" data-view="recordsView" data-roles="owner admin bursar receptionist secretary storekeeper">
+            <span class="menu-item-icon" aria-hidden="true">REC</span>
+            <span class="menu-item-copy"><span>Records</span><small>Enter receipts, invoices and expenses; books and stock</small></span>
+          </button>
           <button id="inventoryMenuItem" type="button" class="dashboard-tab" role="tab" aria-selected="false" aria-controls="inventoryView" data-view="inventoryView" data-roles="owner admin">
             <span class="menu-item-icon" aria-hidden="true">INV</span>
             <span class="menu-item-copy"><span>Inventory items</span><small>Manage stock items and quantities</small></span>
@@ -365,6 +369,8 @@
               <option value="admin">Admin</option>
               <option value="bursar">Bursar</option>
               <option value="storekeeper">Storekeeper</option>
+              <option value="receptionist">Receptionist</option>
+              <option value="secretary">Secretary</option>
               <option value="teacher">Teacher</option>
             </select>
           </label>
@@ -786,6 +792,9 @@
       </section>
     </section>
 
+    <section id="recordsView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="recordsMenuItem" data-roles="owner admin bursar receptionist secretary storekeeper">
+      <div id="recordsRoot"></div>
+    </section>
     <section id="reportsView" class="dashboard-view hidden" role="tabpanel" aria-labelledby="reportsMenuItem" data-roles="owner admin">
       <section class="panel" data-page="overview">
         <div class="panel-head report-head">
@@ -1006,6 +1015,7 @@
   <script src="/action-bar.js"></script>
   <script src="/results-entry.js"></script>
   <script src="/account.js"></script>
+  <script src="/records.js"></script>
   <script src="/script.js"></script>
 </body>
 </html>

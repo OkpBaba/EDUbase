@@ -21,6 +21,15 @@ test("front-desk staff enter records and see only their own day", () => {
   }
 });
 
+test("front-desk staff can open the dashboard and change their own password, nothing more", () => {
+  for (const role of ["receptionist", "secretary"]) {
+    assert.equal(roleAllows(role, "GET", "/dashboard/school"), true, role);
+    assert.equal(roleAllows(role, "POST", "/dashboard/account/password"), true, role);
+    assert.equal(roleAllows(role, "GET", "/dashboard/students"), false, role);
+    assert.equal(roleAllows(role, "GET", "/dashboard/ledger"), false, role);
+  }
+});
+
 test("bursars see the whole records and can reverse entries; storekeepers see only stock", () => {
   assert.equal(roleAllows("bursar", "GET", "/dashboard/records/documents"), true);
   assert.equal(roleAllows("bursar", "GET", "/dashboard/records/documents/7"), true);
@@ -245,4 +254,19 @@ test("records: entry, late flag, books, stock, counts, reversals and immutabilit
     server.close();
     await db.end();
   }
+});
+
+test("the dashboard has a records screen, its script is served, and the entry screen is wired into the menu", () => {
+  const root = path.join(__dirname, "..", "..");
+  const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
+  assert.match(html, /id="recordsMenuItem"/);
+  assert.match(html, /id="recordsView"[^>]*data-roles="owner admin bursar receptionist secretary storekeeper"/);
+  assert.match(html, /id="recordsRoot"/);
+  assert.match(html, /src="\/records\.js"/);
+  const script = fs.readFileSync(path.join(root, "script.js"), "utf8");
+  assert.match(script, /recordsView/);
+  assert.match(script, /loadRecords\(\)/);
+  const server = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
+  assert.match(server, /\["\/records\.js", "records\.js"\]/);
+  assert.match(fs.readFileSync(path.join(root, "records.js"), "utf8"), /recordEntryForm/);
 });

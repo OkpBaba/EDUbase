@@ -8,6 +8,7 @@ const DASH_SECTIONS = {
   academics: { view: "academicsView", label: "Academics" },
   payments: { view: "paymentsView", label: "Payments" },
   ledger: { view: "ledgerView", label: "Ledger & Store" },
+  records: { view: "recordsView", label: "Records" },
   reports: { view: "reportsView", label: "Reports" },
   "school-page": { view: "signInView", label: "Sign-in page" },
 };

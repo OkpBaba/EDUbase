@@ -65,6 +65,9 @@ const RULES = [
   ["GET", /^\/dashboard\/class-broadsheet$/, ["teacher"]],
   ["POST", /^\/dashboard\/(subject-results|attendance)$/, ["teacher"]],
   ["POST", /^\/dashboard\/account\/password$/, ALL],
+  // Front-desk staff open the dashboard and change their own password; they see nothing else of the school.
+  ["GET", /^\/dashboard\/(school|portal-page)$/, ["receptionist", "secretary"]],
+  ["POST", /^\/dashboard\/account\/password$/, ["receptionist", "secretary"]],
   // Business records. Front-desk staff enter entries and see only their own day; bursars see everything.
   ["GET", /^\/dashboard\/records\/(terms|my-day)$/, ["receptionist", "secretary", "bursar"]],
   ["POST", /^\/dashboard\/records\/documents$/, ["receptionist", "secretary", "bursar"]],
